@@ -48,6 +48,7 @@ static int mod_value(CfrMods m)
 
 /* Kitty keyboard protocol flag bits we honour. */
 #define KITTY_FLAG_DISAMBIGUATE 0x1u
+#define KITTY_FLAG_REPORT_TYPES 0x2u
 #define KITTY_FLAG_REPORT_ALL   0x8u
 
 static bool kitty_active(CfrTerm *vt, uint32_t bit)
@@ -90,26 +91,61 @@ int cfr_get_kitty_kb_state(const CfrTerm *vt, uint32_t *flags, int *depth)
     return 1;
 }
 
-/* Emit a kitty `CSI <code>;<mod>u` sequence. The mod parameter is
- * omitted when no modifier is held (`CSI <code>u`), matching the
- * kitty spec. */
-static void emit_csi_u(CfrTerm *vt, uint32_t code, CfrMods mods)
+/* The event-type sub-field of the kitty key encodings. A press is the default
+ * and never carries one; repeat and release exist only while the program has
+ * asked for them with `CSI > 2 u`. NULL means the event has no encoding at
+ * all — a legacy key byte cannot express "released". */
+static const char *kitty_event_suffix(CfrTerm *vt, CfrKeyEvent event)
 {
-    int mv = mod_value(mods);
-    char buf[32];
-    int n;
-    if (mv == 0)
-        n = snprintf(buf, sizeof(buf), "\x1b[%uu", code);
+    switch (event) {
+    case CFR_KEY_PRESS:
+        return "";
+    case CFR_KEY_REPEAT:
+        return kitty_active(vt, KITTY_FLAG_REPORT_TYPES) ? ":2" : NULL;
+    case CFR_KEY_RELEASE:
+        return kitty_active(vt, KITTY_FLAG_REPORT_TYPES) ? ":3" : NULL;
+    }
+    return NULL;
+}
+
+/* The `;<mods>` parameter, with the event sub-field appended when the caller
+ * has one. An event sub-field requires the explicit modifier value (1 means
+ * none), so a repeat or release never collapses to the bare key form. */
+static void mods_param(char *out, size_t cap, CfrMods mods,
+                       const char *suffix)
+{
+    int mv = mod_value(mods) + 1;
+    if (mv == 1 && suffix[0] == '\0')
+        out[0] = '\0';
     else
-        n = snprintf(buf, sizeof(buf), "\x1b[%u;%du", code, mv + 1);
-    cfr_emit_bytes(vt, (const uint8_t *)buf, (size_t)n);
+        snprintf(out, cap, ";%d%s", mv, suffix);
+}
+
+/* Emit a kitty `CSI <code>;<mod>[:<event>]u` sequence. The modifier
+ * parameter is omitted when no modifier is held and the event is a press
+ * (`CSI <code>u`), matching the kitty spec. */
+static void emit_csi_u(CfrTerm *vt, uint32_t code, CfrMods mods,
+                       CfrKeyEvent event)
+{
+    const char *suffix = kitty_event_suffix(vt, event);
+    if (!suffix)
+        return;
+    char param[16];
+    char buf[48];
+    mods_param(param, sizeof(param), mods, suffix);
+    snprintf(buf, sizeof(buf), "\x1b[%u%su", code, param);
+    emit_str(vt, buf);
 }
 
 /* Emit the xterm modifyOtherKeys tilde form `CSI 27 ; <mod> ; <code> ~`
  * for a modified key. Code 27 is xterm's reserved "modified non-function
- * key" slot. */
-static void emit_modify_other(CfrTerm *vt, uint32_t code, CfrMods mods)
+ * key" slot. modifyOtherKeys is a different protocol: it has no event
+ * types, so anything but a press emits nothing. */
+static void emit_modify_other(CfrTerm *vt, uint32_t code, CfrMods mods,
+                              CfrKeyEvent event)
 {
+    if (event != CFR_KEY_PRESS)
+        return;
     int mv = mod_value(mods);
     char buf[32];
     int n = snprintf(buf, sizeof(buf), "\x1b[27;%d;%u~", mv + 1, code);
@@ -129,156 +165,177 @@ static bool kitty_route_special(CfrTerm *vt, CfrMods mods)
     return false;
 }
 
-/* Arrow / cursor keys. Honors DECCKM when no modifiers. */
-static void emit_cursor_key(CfrTerm *vt, char letter, CfrMods mods)
+/* Arrow / cursor keys. A bare press keeps the legacy form, DECCKM included;
+ * a key that carries a parameter (a modifier, or an event type) uses the
+ * `CSI 1 ; <mods>[:<event>] <letter>` form. */
+static void emit_cursor_key(CfrTerm *vt, char letter, CfrMods mods,
+                            CfrKeyEvent event)
 {
-    int mv = mod_value(mods);
-    char buf[16];
-    int n;
-    if (mv == 0) {
+    const char *suffix = kitty_event_suffix(vt, event);
+    if (!suffix)
+        return;
+    char param[16];
+    char buf[24];
+    mods_param(param, sizeof(param), mods, suffix);
+    if (param[0] == '\0') {
         if (vt->decckm)
-            n = snprintf(buf, sizeof(buf), "\x1bO%c", letter);
+            snprintf(buf, sizeof(buf), "\x1bO%c", letter);
         else
-            n = snprintf(buf, sizeof(buf), "\x1b[%c", letter);
+            snprintf(buf, sizeof(buf), "\x1b[%c", letter);
     } else {
-        n = snprintf(buf, sizeof(buf), "\x1b[1;%d%c", mv + 1, letter);
+        snprintf(buf, sizeof(buf), "\x1b[1%s%c", param, letter);
     }
-    cfr_emit_bytes(vt, (const uint8_t *)buf, (size_t)n);
+    emit_str(vt, buf);
 }
 
 /* Tilde-form keys: PageUp/Down, Home/End (alternative form), F5+, etc. */
-static void emit_tilde_key(CfrTerm *vt, int code, CfrMods mods)
+static void emit_tilde_key(CfrTerm *vt, int code, CfrMods mods,
+                           CfrKeyEvent event)
 {
-    int mv = mod_value(mods);
-    char buf[16];
-    int n;
-    if (mv == 0)
-        n = snprintf(buf, sizeof(buf), "\x1b[%d~", code);
+    const char *suffix = kitty_event_suffix(vt, event);
+    if (!suffix)
+        return;
+    char param[16];
+    char buf[24];
+    mods_param(param, sizeof(param), mods, suffix);
+    if (param[0] == '\0')
+        snprintf(buf, sizeof(buf), "\x1b[%d~", code);
     else
-        n = snprintf(buf, sizeof(buf), "\x1b[%d;%d~", code, mv + 1);
-    cfr_emit_bytes(vt, (const uint8_t *)buf, (size_t)n);
+        snprintf(buf, sizeof(buf), "\x1b[%d%s~", code, param);
+    emit_str(vt, buf);
 }
 
-/* SS3-form function keys (F1-F4 and PF1-PF4). */
-static void emit_ss3_key(CfrTerm *vt, char letter, CfrMods mods)
+/* SS3-form function keys (F1-F4 and PF1-PF4). A bare press is `ESC O <letter>`;
+ * a modifier or an event type uses the xterm `CSI 1 ; <mods> <letter>` form,
+ * which keeps the key's own letter. */
+static void emit_ss3_key(CfrTerm *vt, char letter, CfrMods mods,
+                         CfrKeyEvent event)
 {
-    int mv = mod_value(mods);
-    char buf[16];
-    int n;
-    if (mv == 0)
-        n = snprintf(buf, sizeof(buf), "\x1bO%c", letter);
+    const char *suffix = kitty_event_suffix(vt, event);
+    if (!suffix)
+        return;
+    char param[16];
+    char buf[24];
+    mods_param(param, sizeof(param), mods, suffix);
+    if (param[0] == '\0')
+        snprintf(buf, sizeof(buf), "\x1bO%c", letter);
     else
-        n = snprintf(buf, sizeof(buf), "\x1b[1;%dP", mv + 1); /* xterm style */
-    (void)letter;                                             /* For simplicity we route bare to SS3 P/Q/R/S directly. */
-    cfr_emit_bytes(vt, (const uint8_t *)buf, (size_t)n);
+        snprintf(buf, sizeof(buf), "\x1b[1%s%c", param, letter);
+    emit_str(vt, buf);
 }
 
-void cfr_send_key(CfrTerm *vt, CfrKey key, CfrMods mods)
+void cfr_send_key_event(CfrTerm *vt, CfrKey key, CfrMods mods,
+                        CfrKeyEvent event)
 {
     if (!vt)
         return;
+
+    /* A legacy key byte carries no event type: only a press has one, and the
+     * port is free to express nothing at all for the rest. */
+    bool press = (event == CFR_KEY_PRESS);
+
     switch (key) {
     case CFR_KEY_NONE:
         return;
     case CFR_KEY_ENTER:
         if (kitty_route_special(vt, mods))
-            emit_csi_u(vt, 13, mods);
+            emit_csi_u(vt, 13, mods, event);
         else if (vt->modify_other_keys && mod_value(mods) != 0)
-            emit_modify_other(vt, 13, mods);
-        else
+            emit_modify_other(vt, 13, mods, event);
+        else if (press)
             cfr_emit_bytes(vt, (const uint8_t *)"\r", 1);
         break;
     case CFR_KEY_TAB:
         if (kitty_route_special(vt, mods))
-            emit_csi_u(vt, 9, mods);
+            emit_csi_u(vt, 9, mods, event);
         else if (vt->modify_other_keys && mod_value(mods) != 0)
-            emit_modify_other(vt, 9, mods);
-        else if (mods & CFR_MOD_SHIFT)
+            emit_modify_other(vt, 9, mods, event);
+        else if (press && (mods & CFR_MOD_SHIFT))
             emit_str(vt, "\x1b[Z");
-        else
+        else if (press)
             cfr_emit_bytes(vt, (const uint8_t *)"\t", 1);
         break;
     case CFR_KEY_BACKSPACE:
         if (kitty_route_special(vt, mods))
-            emit_csi_u(vt, 127, mods);
+            emit_csi_u(vt, 127, mods, event);
         else if (vt->modify_other_keys && mod_value(mods) != 0)
-            emit_modify_other(vt, 127, mods);
-        else
+            emit_modify_other(vt, 127, mods, event);
+        else if (press)
             cfr_emit_bytes(vt, (const uint8_t *)"\x7f", 1);
         break;
     case CFR_KEY_ESCAPE:
         if (kitty_route_special(vt, mods))
-            emit_csi_u(vt, 27, mods);
+            emit_csi_u(vt, 27, mods, event);
         else if (vt->modify_other_keys && mod_value(mods) != 0)
-            emit_modify_other(vt, 27, mods);
-        else
+            emit_modify_other(vt, 27, mods, event);
+        else if (press)
             cfr_emit_bytes(vt, (const uint8_t *)"\x1b", 1);
         break;
     case CFR_KEY_UP:
-        emit_cursor_key(vt, 'A', mods);
+        emit_cursor_key(vt, 'A', mods, event);
         break;
     case CFR_KEY_DOWN:
-        emit_cursor_key(vt, 'B', mods);
+        emit_cursor_key(vt, 'B', mods, event);
         break;
     case CFR_KEY_RIGHT:
-        emit_cursor_key(vt, 'C', mods);
+        emit_cursor_key(vt, 'C', mods, event);
         break;
     case CFR_KEY_LEFT:
-        emit_cursor_key(vt, 'D', mods);
+        emit_cursor_key(vt, 'D', mods, event);
         break;
     case CFR_KEY_HOME:
-        emit_cursor_key(vt, 'H', mods);
+        emit_cursor_key(vt, 'H', mods, event);
         break;
     case CFR_KEY_END:
-        emit_cursor_key(vt, 'F', mods);
+        emit_cursor_key(vt, 'F', mods, event);
         break;
     case CFR_KEY_INS:
-        emit_tilde_key(vt, 2, mods);
+        emit_tilde_key(vt, 2, mods, event);
         break;
     case CFR_KEY_DEL:
-        emit_tilde_key(vt, 3, mods);
+        emit_tilde_key(vt, 3, mods, event);
         break;
     case CFR_KEY_PAGEUP:
-        emit_tilde_key(vt, 5, mods);
+        emit_tilde_key(vt, 5, mods, event);
         break;
     case CFR_KEY_PAGEDOWN:
-        emit_tilde_key(vt, 6, mods);
+        emit_tilde_key(vt, 6, mods, event);
         break;
     case CFR_KEY_F1:
-        emit_ss3_key(vt, 'P', mods);
+        emit_ss3_key(vt, 'P', mods, event);
         break;
     case CFR_KEY_F2:
-        emit_ss3_key(vt, 'Q', mods);
+        emit_ss3_key(vt, 'Q', mods, event);
         break;
     case CFR_KEY_F3:
-        emit_ss3_key(vt, 'R', mods);
+        emit_ss3_key(vt, 'R', mods, event);
         break;
     case CFR_KEY_F4:
-        emit_ss3_key(vt, 'S', mods);
+        emit_ss3_key(vt, 'S', mods, event);
         break;
     case CFR_KEY_F5:
-        emit_tilde_key(vt, 15, mods);
+        emit_tilde_key(vt, 15, mods, event);
         break;
     case CFR_KEY_F6:
-        emit_tilde_key(vt, 17, mods);
+        emit_tilde_key(vt, 17, mods, event);
         break;
     case CFR_KEY_F7:
-        emit_tilde_key(vt, 18, mods);
+        emit_tilde_key(vt, 18, mods, event);
         break;
     case CFR_KEY_F8:
-        emit_tilde_key(vt, 19, mods);
+        emit_tilde_key(vt, 19, mods, event);
         break;
     case CFR_KEY_F9:
-        emit_tilde_key(vt, 20, mods);
+        emit_tilde_key(vt, 20, mods, event);
         break;
     case CFR_KEY_F10:
-        emit_tilde_key(vt, 21, mods);
+        emit_tilde_key(vt, 21, mods, event);
         break;
     case CFR_KEY_F11:
-        emit_tilde_key(vt, 23, mods);
+        emit_tilde_key(vt, 23, mods, event);
         break;
     case CFR_KEY_F12:
-        emit_tilde_key(vt, 24, mods);
+        emit_tilde_key(vt, 24, mods, event);
         break;
     /* Keypad: not yet differentiated from text. */
     default:
@@ -286,10 +343,18 @@ void cfr_send_key(CfrTerm *vt, CfrKey key, CfrMods mods)
     }
 }
 
-void cfr_send_text(CfrTerm *vt, const char *utf8, size_t len, CfrMods mods)
+void cfr_send_key(CfrTerm *vt, CfrKey key, CfrMods mods)
+{
+    cfr_send_key_event(vt, key, mods, CFR_KEY_PRESS);
+}
+
+void cfr_send_text_event(CfrTerm *vt, const char *utf8, size_t len,
+                         CfrMods mods, CfrKeyEvent event)
 {
     if (!vt || !utf8 || len == 0)
         return;
+
+    bool press = (event == CFR_KEY_PRESS);
 
     /* Kitty Disambiguate / Report-all: when active, route Ctrl+ASCII (and
      * Alt+ASCII) through CSI-u so the application can tell e.g. Ctrl+A
@@ -304,7 +369,7 @@ void cfr_send_text(CfrTerm *vt, const char *utf8, size_t len, CfrMods mods)
         uint8_t b = (uint8_t)utf8[0];
         uint32_t cp = (b >= 'A' && b <= 'Z') ? (uint32_t)(b + 0x20)
                                              : (uint32_t)b;
-        emit_csi_u(vt, cp, mods);
+        emit_csi_u(vt, cp, mods, event);
         return;
     }
 
@@ -330,6 +395,9 @@ void cfr_send_text(CfrTerm *vt, const char *utf8, size_t len, CfrMods mods)
             mapped = false;
 
         if (mapped) {
+            /* A control byte has no event type: only the press is sent. */
+            if (!press)
+                return;
             /* Traditional Ctrl mapping exists - emit Alt prefix first if Alt is held */
             if (mods & CFR_MOD_ALT)
                 cfr_emit_bytes(vt, (const uint8_t *)"\x1b", 1);
@@ -341,9 +409,15 @@ void cfr_send_text(CfrTerm *vt, const char *utf8, size_t len, CfrMods mods)
          * The Alt modifier is included in the CSI-u sequence, so we don't
          * emit a separate ESC prefix. This matches the kitty protocol behavior. */
         uint32_t cp = (b >= 'A' && b <= 'Z') ? (uint32_t)(b + 0x20) : (uint32_t)b;
-        emit_csi_u(vt, cp, mods);
+        emit_csi_u(vt, cp, mods, event);
         return;
     }
+
+    /* Text has no event type: the kitty protocol reports keys that produce
+     * text as text, and only `Report all keys as escape codes` (0b1000) turns
+     * them into key events. Nothing is sent for a repeat or a release. */
+    if (!press)
+        return;
 
     /* Alt-prefix: emit ESC, then the bytes. Standard xterm meta-sends-esc.
      * Only emit this for non-Ctrl combinations, since Ctrl combos are
@@ -352,6 +426,11 @@ void cfr_send_text(CfrTerm *vt, const char *utf8, size_t len, CfrMods mods)
         cfr_emit_bytes(vt, (const uint8_t *)"\x1b", 1);
 
     cfr_emit_bytes(vt, (const uint8_t *)utf8, len);
+}
+
+void cfr_send_text(CfrTerm *vt, const char *utf8, size_t len, CfrMods mods)
+{
+    cfr_send_text_event(vt, utf8, len, mods, CFR_KEY_PRESS);
 }
 
 /* ------------------------------------------------------------------ */

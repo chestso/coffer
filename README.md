@@ -178,9 +178,15 @@ compositing. See the portty README for renderer-side details.
   A host can thus re-composite an animated image without re-rendering the
   text grid drawn over it.
 - **Kitty keyboard protocol** — flags 0x1 (Disambiguate) and 0x8 (Report
-  all keys as escape codes) are fully implemented. Push/pop/set/query
-  of the flag stack works. Flags 0x2/0x4/0x10 are accepted on the stack
-  but currently no-ops (waiting on a concrete consumer).
+  all keys as escape codes) are fully implemented, and so is 0x2 (Report
+  event types): with it pushed, a key that is already an escape code
+  carries a `:2` repeat or `:3` release sub-field in its modifiers
+  parameter (`cfr_send_key_event()` / `cfr_send_text_event()` supply the
+  event). Enter, Tab, Backspace and text-producing keys keep their legacy
+  encoding under 0x2 alone, per the specification, so a shell stays
+  typable after a program dies without popping. Flags 0x4 (alternate
+  keys) and 0x10 (associated text) are accepted on the stack but remain
+  no-ops.
 - **Hyperlinks (OSC 8)** — the host retrieves the URI via
   `cfr_cell_get_hyperlink(vt, row, col, …)` and compares links across
   cells with `cfr_cell_hyperlink_key(vt, row, col)`, a stable 64-bit

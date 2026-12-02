@@ -837,6 +837,223 @@ static void test_kitty_kb_pop_all(void)
     cfr_free(vt);
 }
 
+/* ------------------------------------------------------------------ */
+/* Report event types (flag 0b10)                                      */
+/* ------------------------------------------------------------------ */
+
+/* A release exists only when the program asked for event types: the flag
+ * is what tells the terminal to spend bytes on it. */
+static void test_event_release_needs_the_flag(void)
+{
+    CfrTerm *vt = make_term();
+    clear_output();
+    cfr_send_key_event(vt, CFR_KEY_LEFT, CFR_MOD_NONE, CFR_KEY_RELEASE);
+    ASSERT_EQ(g_output_len, 0);
+    cfr_free(vt);
+}
+
+/* A press is byte-for-byte the legacy sequence, flag or no flag: event
+ * type 1 is the default and is never written out. */
+static void test_event_press_is_unchanged(void)
+{
+    CfrTerm *vt = make_term();
+    feed(vt, "\x1b[>2u");
+    clear_output();
+    cfr_send_key_event(vt, CFR_KEY_LEFT, CFR_MOD_NONE, CFR_KEY_PRESS);
+    ASSERT_STR_EQ(g_output_buf, "\x1b[D");
+
+    clear_output();
+    cfr_send_key_event(vt, CFR_KEY_LEFT, CFR_MOD_NONE, CFR_KEY_REPEAT);
+    ASSERT_STR_EQ(g_output_buf, "\x1b[1;1:2D");
+
+    clear_output();
+    cfr_send_key_event(vt, CFR_KEY_LEFT, CFR_MOD_NONE, CFR_KEY_RELEASE);
+    ASSERT_STR_EQ(g_output_buf, "\x1b[1;1:3D");
+    cfr_free(vt);
+}
+
+/* The event sub-field rides inside the modifiers parameter, so a modified
+ * key keeps its modifier value. */
+static void test_event_carries_modifiers(void)
+{
+    CfrTerm *vt = make_term();
+    feed(vt, "\x1b[>2u");
+    clear_output();
+    cfr_send_key_event(vt, CFR_KEY_UP, CFR_MOD_CTRL, CFR_KEY_RELEASE);
+    ASSERT_STR_EQ(g_output_buf, "\x1b[1;5:3A");
+    cfr_free(vt);
+}
+
+/* Tilde-form keys carry the type in the same sub-field. */
+static void test_event_tilde_key(void)
+{
+    CfrTerm *vt = make_term();
+    feed(vt, "\x1b[>2u");
+    clear_output();
+    cfr_send_key_event(vt, CFR_KEY_DEL, CFR_MOD_NONE, CFR_KEY_RELEASE);
+    ASSERT_STR_EQ(g_output_buf, "\x1b[3;1:3~");
+
+    clear_output();
+    cfr_send_key_event(vt, CFR_KEY_PAGEUP, CFR_MOD_SHIFT, CFR_KEY_REPEAT);
+    ASSERT_STR_EQ(g_output_buf, "\x1b[5;2:2~");
+    cfr_free(vt);
+}
+
+/* F1-F4: a bare press keeps the SS3 form, an event uses the xterm
+ * CSI 1 ; mods form with the key's own letter (F2 stays Q, F3 stays R). */
+static void test_event_ss3_key_keeps_its_letter(void)
+{
+    CfrTerm *vt = make_term();
+    feed(vt, "\x1b[>2u");
+
+    clear_output();
+    cfr_send_key_event(vt, CFR_KEY_F2, CFR_MOD_NONE, CFR_KEY_PRESS);
+    ASSERT_STR_EQ(g_output_buf, "\x1bOQ");
+
+    clear_output();
+    cfr_send_key_event(vt, CFR_KEY_F2, CFR_MOD_NONE, CFR_KEY_RELEASE);
+    ASSERT_STR_EQ(g_output_buf, "\x1b[1;1:3Q");
+
+    clear_output();
+    cfr_send_key_event(vt, CFR_KEY_F3, CFR_MOD_SHIFT, CFR_KEY_PRESS);
+    ASSERT_STR_EQ(g_output_buf, "\x1b[1;2R");
+    cfr_free(vt);
+}
+
+/* An application that pushed Disambiguate gets CSI-u keys; the event type
+ * is a sub-field of their modifier parameter. */
+static void test_event_csi_u_key(void)
+{
+    CfrTerm *vt = make_term();
+    feed(vt, "\x1b[>3u"); /* disambiguate + report event types */
+    clear_output();
+    cfr_send_text_event(vt, "a", 1, CFR_MOD_CTRL, CFR_KEY_PRESS);
+    ASSERT_STR_EQ(g_output_buf, "\x1b[97;5u");
+
+    clear_output();
+    cfr_send_text_event(vt, "a", 1, CFR_MOD_CTRL, CFR_KEY_REPEAT);
+    ASSERT_STR_EQ(g_output_buf, "\x1b[97;5:2u");
+
+    clear_output();
+    cfr_send_text_event(vt, "a", 1, CFR_MOD_CTRL, CFR_KEY_RELEASE);
+    ASSERT_STR_EQ(g_output_buf, "\x1b[97;5:3u");
+    cfr_free(vt);
+}
+
+/* Text is not an event: without Report all keys as escape codes a letter
+ * stays a letter, and its repeat/release produce nothing. */
+static void test_event_text_has_no_release(void)
+{
+    CfrTerm *vt = make_term();
+    feed(vt, "\x1b[>2u");
+    clear_output();
+    cfr_send_text_event(vt, "a", 1, CFR_MOD_NONE, CFR_KEY_PRESS);
+    ASSERT_STR_EQ(g_output_buf, "a");
+
+    clear_output();
+    cfr_send_text_event(vt, "a", 1, CFR_MOD_NONE, CFR_KEY_REPEAT);
+    ASSERT_EQ(g_output_len, 0);
+
+    clear_output();
+    cfr_send_text_event(vt, "a", 1, CFR_MOD_NONE, CFR_KEY_RELEASE);
+    ASSERT_EQ(g_output_len, 0);
+    cfr_free(vt);
+}
+
+/* A control byte has no event type either: Ctrl+C is 0x03 on press and
+ * nothing at all on release. */
+static void test_event_control_byte_has_no_release(void)
+{
+    CfrTerm *vt = make_term();
+    feed(vt, "\x1b[>2u");
+    clear_output();
+    cfr_send_text_event(vt, "c", 1, CFR_MOD_CTRL, CFR_KEY_PRESS);
+    ASSERT_EQ(g_output_len, (size_t)1);
+    ASSERT_EQ((unsigned char)g_output_buf[0], 0x03u);
+
+    clear_output();
+    cfr_send_text_event(vt, "c", 1, CFR_MOD_CTRL, CFR_KEY_RELEASE);
+    ASSERT_EQ(g_output_len, 0);
+    cfr_free(vt);
+}
+
+/* Enter/Tab/Backspace keep the spec's exception: no release unless the
+ * program also asked for Report all keys as escape codes, so `reset` stays
+ * typable at a shell prompt. */
+static void test_event_enter_tab_backspace_have_no_release(void)
+{
+    CfrTerm *vt = make_term();
+    feed(vt, "\x1b[>2u");
+    clear_output();
+    cfr_send_key_event(vt, CFR_KEY_ENTER, CFR_MOD_NONE, CFR_KEY_RELEASE);
+    cfr_send_key_event(vt, CFR_KEY_TAB, CFR_MOD_NONE, CFR_KEY_RELEASE);
+    cfr_send_key_event(vt, CFR_KEY_BACKSPACE, CFR_MOD_NONE, CFR_KEY_RELEASE);
+    ASSERT_EQ(g_output_len, 0);
+
+    clear_output();
+    cfr_send_key_event(vt, CFR_KEY_ENTER, CFR_MOD_NONE, CFR_KEY_PRESS);
+    ASSERT_STR_EQ(g_output_buf, "\r");
+    cfr_free(vt);
+}
+
+/* ...but with Report all keys as escape codes they are CSI-u keys, and a
+ * release then has somewhere to go. */
+static void test_event_enter_with_report_all(void)
+{
+    CfrTerm *vt = make_term();
+    feed(vt, "\x1b[>10u"); /* report types + report all */
+    clear_output();
+    cfr_send_key_event(vt, CFR_KEY_ENTER, CFR_MOD_NONE, CFR_KEY_RELEASE);
+    ASSERT_STR_EQ(g_output_buf, "\x1b[13;1:3u");
+    cfr_free(vt);
+}
+
+/* Popping the flag turns event reporting back off. */
+static void test_event_after_pop(void)
+{
+    CfrTerm *vt = make_term();
+    feed(vt, "\x1b[>2u");
+    feed(vt, "\x1b[<u");
+    clear_output();
+    cfr_send_key_event(vt, CFR_KEY_LEFT, CFR_MOD_NONE, CFR_KEY_RELEASE);
+    ASSERT_EQ(g_output_len, 0);
+    cfr_free(vt);
+}
+
+/* modifyOtherKeys is a different protocol: it has no event types, so a
+ * release emits nothing even while the kitty flag is on. */
+static void test_event_modify_other_keys_has_no_release(void)
+{
+    CfrTerm *vt = make_term();
+    feed(vt, "\x1b[>4;1m");
+    feed(vt, "\x1b[>2u");
+    clear_output();
+    cfr_send_key_event(vt, CFR_KEY_ENTER, CFR_MOD_CTRL, CFR_KEY_PRESS);
+    ASSERT_STR_EQ(g_output_buf, "\x1b[27;5;13~");
+
+    clear_output();
+    cfr_send_key_event(vt, CFR_KEY_ENTER, CFR_MOD_CTRL, CFR_KEY_RELEASE);
+    ASSERT_EQ(g_output_len, 0);
+    cfr_free(vt);
+}
+
+/* DECCKM changes the bare form only; an event always needs the explicit
+ * CSI 1 ; 1 : type form. */
+static void test_event_ignores_decckm(void)
+{
+    CfrTerm *vt = make_term();
+    feed(vt, "\x1b[?1h");
+    feed(vt, "\x1b[>2u");
+    clear_output();
+    cfr_send_key_event(vt, CFR_KEY_LEFT, CFR_MOD_NONE, CFR_KEY_PRESS);
+    ASSERT_STR_EQ(g_output_buf, "\x1bOD");
+
+    clear_output();
+    cfr_send_key_event(vt, CFR_KEY_LEFT, CFR_MOD_NONE, CFR_KEY_RELEASE);
+    ASSERT_STR_EQ(g_output_buf, "\x1b[1;1:3D");
+    cfr_free(vt);
+}
+
 int main(int argc, char **argv)
 {
     test_parse_args(argc, argv);
@@ -882,5 +1099,18 @@ int main(int argc, char **argv)
     RUN_TEST(test_reset_input_state_keeps_bracketed_paste);
     RUN_TEST(test_reset_clears_screen);
     RUN_TEST(test_kitty_kb_pop_all);
+    RUN_TEST(test_event_release_needs_the_flag);
+    RUN_TEST(test_event_press_is_unchanged);
+    RUN_TEST(test_event_carries_modifiers);
+    RUN_TEST(test_event_tilde_key);
+    RUN_TEST(test_event_ss3_key_keeps_its_letter);
+    RUN_TEST(test_event_csi_u_key);
+    RUN_TEST(test_event_text_has_no_release);
+    RUN_TEST(test_event_control_byte_has_no_release);
+    RUN_TEST(test_event_enter_tab_backspace_have_no_release);
+    RUN_TEST(test_event_enter_with_report_all);
+    RUN_TEST(test_event_after_pop);
+    RUN_TEST(test_event_modify_other_keys_has_no_release);
+    RUN_TEST(test_event_ignores_decckm);
     TEST_SUMMARY();
 }

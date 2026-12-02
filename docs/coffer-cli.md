@@ -177,7 +177,10 @@ kbd: flags=0x1 (1) depth=0 on
 
 `flags` is the mask the kitty keyboard protocol currently encodes keys
 with (the same value `cfr_get_kitty_kb_flags()` returns), and `depth` is
-how many entries the protocol stack holds above its zero baseline. The
+how many entries the protocol stack holds above its zero baseline.
+`0x2` in the mask means the terminal is reporting key repeat and release
+events as well as presses; a replay that feeds `ESC [ > 2 u` and then a
+key will show them in the emitted bytes. The
 depth is the tell: a program that pushes flags with `CSI > Nu` and dies
 without popping them leaves the depth non-zero, and the shell that takes
 over then receives `CSI u` keys it never asked for. The script command

@@ -519,8 +519,28 @@ size_t cfr_input_write(CfrTerm *vt, const uint8_t *bytes, size_t len);
  * On expiry call cfr_sync_output_cancel() and flush what has accumulated. */
 void cfr_damage_flush(CfrTerm *vt);
 
+/* Key event types, from the kitty keyboard protocol's `Report event types`
+ * enhancement (`CSI > 2 u`). A terminal reports a press only; repeat and
+ * release exist only after the program pushes that flag, and only for keys
+ * whose encoding has a modifiers field to carry the type. */
+typedef enum CfrKeyEvent
+{
+    CFR_KEY_PRESS = 1,
+    CFR_KEY_REPEAT = 2,
+    CFR_KEY_RELEASE = 3,
+} CfrKeyEvent;
+
 void cfr_send_key(CfrTerm *vt, CfrKey key, CfrMods mods);
 void cfr_send_text(CfrTerm *vt, const char *utf8, size_t len, CfrMods mods);
+
+/* The event-aware forms. Anything the protocol cannot express — a legacy
+ * key byte, xterm modifyOtherKeys, text — is dropped rather than guessed at,
+ * so a release always means "the program asked for event types and this key
+ * has an escape-code form". */
+void cfr_send_key_event(CfrTerm *vt, CfrKey key, CfrMods mods,
+                        CfrKeyEvent event);
+void cfr_send_text_event(CfrTerm *vt, const char *utf8, size_t len,
+                         CfrMods mods, CfrKeyEvent event);
 void cfr_send_mouse(CfrTerm *vt, int row, int col, CfrMouseButton b,
                     bool pressed, CfrMods mods);
 
