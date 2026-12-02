@@ -440,9 +440,12 @@ run in CI).
 - `cfr_img_get*()` return engine-owned scratch arrays that are valid
   "until the next mutation" — the host re-reads them every frame, so a
   re-ordering inside the store is fine, but a _dangling pointer_ is not.
-- The damage callback is the host's only repaint trigger. Any new
-  mutation path that changes the screen MUST call `cfr_damage_row()` /
-  `cfr_damage_all()`.
+- The damage callbacks are the host's only repaint trigger. Any new
+  mutation path that changes the screen MUST damage the rows it touches:
+  image/overlay pixels via `cfr_damage_image_row()` (the `image_damage`
+  channel), grid-cell content via `cfr_damage_row()` / `cfr_damage_all()`
+  (the `damage` channel). Image mutations never dirty the grid channel —
+  the host re-composites the image without re-rendering the text over it.
 - Client pixels are DEVICE pixels: the display fields, the grid
   occupancy, and every pixel figure the engine _reports_ back to a
   client (XTWINOPS `14t`/`16t`, XTSMGRAPHICS geometry, the Lottie APC

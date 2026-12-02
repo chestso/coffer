@@ -547,7 +547,7 @@ static void img_damage(CfrTerm *vt, uint8_t screen, long abs_line,
     if (b >= vt->rows)
         b = vt->rows - 1;
     for (int r = a; r <= b; ++r)
-        cfr_damage_row(vt, r);
+        cfr_damage_image_row(vt, r);
 }
 
 void cfr_img_damage_placements(void *vt, CfrImgStore *st, uint64_t handle)

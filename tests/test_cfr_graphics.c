@@ -84,6 +84,28 @@ static void on_damage(CfrRect r, void *u)
         g_damage_max_row = r.end_row;
 }
 
+/* Image-channel capture: placement pixels (kitty/sixel/Lottie) must report
+ * here, NOT through on_damage, so the host can redraw an image without
+ * re-rendering the text grid over it. */
+static int g_image_calls;
+static int g_image_min_row;
+static int g_image_max_row;
+
+static void on_image_damage(CfrRect r, void *u)
+{
+    (void)u;
+    g_image_calls++;
+    if (g_image_calls == 1) {
+        g_image_min_row = r.start_row;
+        g_image_max_row = r.end_row;
+        return;
+    }
+    if (r.start_row < g_image_min_row)
+        g_image_min_row = r.start_row;
+    if (r.end_row > g_image_max_row)
+        g_image_max_row = r.end_row;
+}
+
 static void on_output(const uint8_t *bytes, size_t len, void *u)
 {
     (void)u;
@@ -105,6 +127,7 @@ static CfrTerm *make_term(int rows, int cols)
     CfrCallbacks cb = { 0 };
     cb.output = on_output;
     cb.damage = on_damage;
+    cb.image_damage = on_image_damage;
     cfr_set_callbacks(vt, &cb, NULL);
     cfr_set_cell_pixels(vt, 10, 6);
     g_output_len = 0;
@@ -112,6 +135,9 @@ static CfrTerm *make_term(int rows, int cols)
     g_damage_calls = 0;
     g_damage_min_row = 0;
     g_damage_max_row = 0;
+    g_image_calls = 0;
+    g_image_min_row = 0;
+    g_image_max_row = 0;
     return vt;
 }
 
@@ -1180,15 +1206,17 @@ static void test_delete_placement_reports_damage(void)
 
     cfr_damage_flush(vt);
     g_damage_calls = 0;
+    g_image_calls = 0;
 
     feed(vt, "\x1b_Ga=d,d=i,i=7,p=99\x1b\\");
     cfr_damage_flush(vt);
 
-    /* Row 5 (the placement's row) must be dirty, and the placement
-     * must be gone. */
-    ASSERT_TRUE(g_damage_calls > 0);
-    ASSERT_TRUE(g_damage_min_row <= 5);
-    ASSERT_TRUE(g_damage_max_row >= 5);
+    /* Row 5 (the placement's row) must be dirty on the IMAGE channel, and
+     * the placement must be gone. Removing an image touches no grid cell. */
+    ASSERT_TRUE(g_image_calls > 0);
+    ASSERT_TRUE(g_image_min_row <= 5);
+    ASSERT_TRUE(g_image_max_row >= 5);
+    ASSERT_EQ(g_damage_calls, 0);
     int pc = 0;
     cfr_get_image_placements(vt, &pc);
     ASSERT_EQ(pc, 0);
@@ -2055,17 +2083,20 @@ static void test_frame_keeps_placements(void)
     ASSERT_EQ(pc, 1); /* placement survived */
     ASSERT_EQ(pls[0].image_id, 7);
 
-    /* Switching the frame bumps the version and damages the
-     * placement's rows; the placement itself survives. */
+    /* Switching the frame bumps the version and damages the placement's
+     * rows on the IMAGE channel; the grid is untouched and the placement
+     * itself survives. */
     uint32_t v0 = imgs[0].version;
     cfr_damage_flush(vt);
     g_damage_calls = 0;
+    g_image_calls = 0;
     feed(vt, "\x1b_Ga=a,i=7,c=2\x1b\\");
     cfr_damage_flush(vt);
     imgs = cfr_get_images(vt, &count);
     ASSERT_EQ(imgs[0].rgba[1], 255); /* the frame shows now */
     ASSERT_TRUE(imgs[0].version > v0);
-    ASSERT_TRUE(g_damage_calls > 0);
+    ASSERT_TRUE(g_image_calls > 0);
+    ASSERT_EQ(g_damage_calls, 0); /* a frame switch never dirties the grid */
     cfr_get_image_placements(vt, &pc);
     ASSERT_EQ(pc, 1);
 
@@ -2724,13 +2755,36 @@ static void test_placement_reports_damage(void)
 
     cfr_damage_flush(vt);
     g_damage_calls = 0;
+    g_image_calls = 0;
     feed(vt, seq);
     cfr_damage_flush(vt);
 
-    /* The placement covers rows 5..7 — those rows must be dirty. */
+    /* The placement covers rows 5..7 — those rows must be dirty on the
+     * IMAGE channel. (a=T also advances the cursor, which is legitimate
+     * content damage; the frame-switch test pins the image-only case.) */
+    ASSERT_TRUE(g_image_calls > 0);
+    ASSERT_TRUE(g_image_min_row <= 5);
+    ASSERT_TRUE(g_image_max_row >= 7);
+
+    cfr_free(vt);
+}
+
+/* The two damage channels are disjoint: writing grid content reports
+ * `damage` and never `image_damage`; the image tests above pin the reverse.
+ * This is what lets the host skip the text grid on an animation tick. */
+static void test_content_damage_is_not_image_damage(void)
+{
+    CfrTerm *vt = make_term(24, 80);
+
+    cfr_damage_flush(vt);
+    g_damage_calls = 0;
+    g_image_calls = 0;
+
+    feed(vt, "hello grid");
+    cfr_damage_flush(vt);
+
     ASSERT_TRUE(g_damage_calls > 0);
-    ASSERT_TRUE(g_damage_min_row <= 5);
-    ASSERT_TRUE(g_damage_max_row >= 7);
+    ASSERT_EQ(g_image_calls, 0);
 
     cfr_free(vt);
 }
@@ -2919,6 +2973,7 @@ int main(int argc, char *argv[])
     RUN_TEST(test_delete_all_is_kitty_only);
     RUN_TEST(test_delete_by_id_is_kitty_scoped);
     RUN_TEST(test_placement_reports_damage);
+    RUN_TEST(test_content_damage_is_not_image_damage);
     RUN_TEST(test_altscreen_images_are_per_screen);
     RUN_TEST(test_altscreen_delete_is_screen_scoped);
 

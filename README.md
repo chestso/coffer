@@ -172,7 +172,11 @@ compositing. See the portty README for renderer-side details.
   (typically once per frame, before rendering) to receive it via the
   `damage` callback and repaint only what changed. A cursor-only move
   (which dirties no grid cell) is folded in — flush damages the old and
-  new cursor cells.
+  new cursor cells. Grid-content damage and image/overlay damage (sixel,
+  kitty, iTerm2, Lottie placements) accumulate on **two separate channels**:
+  `damage` carries the grid rect, `image_damage` carries the placement rect.
+  A host can thus re-composite an animated image without re-rendering the
+  text grid drawn over it.
 - **Kitty keyboard protocol** — flags 0x1 (Disambiguate) and 0x8 (Report
   all keys as escape codes) are fully implemented. Push/pop/set/query
   of the flag stack works. Flags 0x2/0x4/0x10 are accepted on the stack

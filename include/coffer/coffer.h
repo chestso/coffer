@@ -324,8 +324,18 @@ typedef enum
 
 typedef struct
 {
-    /* damage: a rectangular region of the visible grid changed */
+    /* damage: a rectangular region of the visible grid changed (cell
+     * content, cursor, colors). Does NOT include image/overlay pixels —
+     * those are reported through `image_damage` so a host can redraw an
+     * animated image without re-rendering the text grid over it. */
     void (*damage)(CfrRect rect, void *user);
+
+    /* image_damage: a rectangular region covered by image/Lottie placement
+     * pixels changed (sixel, iTerm2, kitty, Lottie frame switches). The grid
+     * cells underneath are unchanged; only the composited image moved. May
+     * be NULL — a host that redraws everything on `damage` can ignore it,
+     * but then animation will not repaint unless it also drives the clock. */
+    void (*image_damage)(CfrRect rect, void *user);
 
     /* moverect: contents of `src` were moved to `dst` (e.g. scroll).
      * Emitted for whole-row moves of the visible grid — scrolling (LF

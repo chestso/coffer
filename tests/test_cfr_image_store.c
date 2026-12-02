@@ -38,6 +38,26 @@ static void on_damage(CfrRect r, void *u)
         g_damage_max_row = r.end_row;
 }
 
+/* Image placement pixels report on the image channel, not the grid one. */
+static int g_image_calls;
+static int g_image_min_row;
+static int g_image_max_row;
+
+static void on_image_damage(CfrRect r, void *u)
+{
+    (void)u;
+    g_image_calls++;
+    if (g_image_calls == 1) {
+        g_image_min_row = r.start_row;
+        g_image_max_row = r.end_row;
+        return;
+    }
+    if (r.start_row < g_image_min_row)
+        g_image_min_row = r.start_row;
+    if (r.end_row > g_image_max_row)
+        g_image_max_row = r.end_row;
+}
+
 static CfrTerm *make_term(int rows, int cols)
 {
     CfrConfig cfg = CFR_CONFIG_DEFAULTS;
@@ -50,11 +70,15 @@ static CfrTerm *make_term(int rows, int cols)
         return NULL;
     CfrCallbacks cb = { 0 };
     cb.damage = on_damage;
+    cb.image_damage = on_image_damage;
     cfr_set_callbacks(vt, &cb, NULL);
     cfr_set_cell_pixels(vt, 10, 6);
     g_damage_calls = 0;
     g_damage_min_row = 0;
     g_damage_max_row = 0;
+    g_image_calls = 0;
+    g_image_min_row = 0;
+    g_image_max_row = 0;
     return vt;
 }
 
@@ -816,16 +840,19 @@ static void test_img_replace_damages_all_placements(void)
 
     cfr_damage_flush(vt);
     g_damage_calls = 0;
+    g_image_calls = 0;
 
     uint8_t *green = make_rgba(10, 6, 0, 255, 0, 255);
     cfr_img_replace(vt, st, idx, green, 10, 6);
     free(green);
     cfr_damage_flush(vt);
 
-    /* Both placements' rows must be dirty. */
-    ASSERT_TRUE(g_damage_calls > 0);
-    ASSERT_TRUE(g_damage_min_row <= 1);
-    ASSERT_TRUE(g_damage_max_row >= 5);
+    /* Both placements' rows must be dirty on the IMAGE channel; replacing
+     * an image's pixels touches no grid cell. */
+    ASSERT_TRUE(g_image_calls > 0);
+    ASSERT_TRUE(g_image_min_row <= 1);
+    ASSERT_TRUE(g_image_max_row >= 5);
+    ASSERT_EQ(g_damage_calls, 0);
 
     cfr_img_store_free(vt, st);
     cfr_free(vt);
@@ -939,6 +966,7 @@ static void test_img_placement_damages_rows(void)
     uint64_t handle = st->imgs[idx].handle;
 
     g_damage_calls = 0;
+    g_image_calls = 0;
     cfr_damage_flush(vt);
 
     /* A placement at row 4, three rows tall. */
@@ -946,19 +974,23 @@ static void test_img_placement_damages_rows(void)
                                   3, 1, 0, 255, 0);
     ASSERT_TRUE(p >= 0);
     cfr_damage_flush(vt);
-    ASSERT_TRUE(g_damage_calls > 0);
-    ASSERT_TRUE(g_damage_min_row <= 4);
-    ASSERT_TRUE(g_damage_max_row >= 6);
+    ASSERT_TRUE(g_image_calls > 0);
+    ASSERT_TRUE(g_image_min_row <= 4);
+    ASSERT_TRUE(g_image_max_row >= 6);
+    ASSERT_EQ(g_damage_calls, 0);
 
-    /* Removing the placement dirties the rows it used to cover: the
-     * host must repaint them, or the image stays on the screen. */
+    /* Removing the placement dirties the rows it used to cover on the IMAGE
+     * channel: the host must re-composite them, or the image stays on the
+     * screen. The grid cells underneath are unchanged. */
     g_damage_calls = 0;
+    g_image_calls = 0;
     cfr_damage_flush(vt);
     cfr_img_remove(vt, st, idx);
     cfr_damage_flush(vt);
-    ASSERT_TRUE(g_damage_calls > 0);
-    ASSERT_TRUE(g_damage_min_row <= 4);
-    ASSERT_TRUE(g_damage_max_row >= 6);
+    ASSERT_TRUE(g_image_calls > 0);
+    ASSERT_TRUE(g_image_min_row <= 4);
+    ASSERT_TRUE(g_image_max_row >= 6);
+    ASSERT_EQ(g_damage_calls, 0);
 
     cfr_img_store_free(vt, st);
     cfr_free(vt);

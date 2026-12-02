@@ -26,6 +26,16 @@ static void on_damage(CfrRect r, void *u)
            r.start_col, r.end_col);
 }
 
+static int g_image_calls;
+
+static void on_image_damage(CfrRect r, void *u)
+{
+    (void)u;
+    g_image_calls++;
+    printf("  image_damage: rows %d..%d cols %d..%d\n", r.start_row, r.end_row,
+           r.start_col, r.end_col);
+}
+
 static void feed(CfrTerm *vt, const char *s)
 {
     cfr_input_write(vt, (const uint8_t *)s, strlen(s));
@@ -41,6 +51,7 @@ int main(void)
     CfrTerm *vt = cfr_new(&cfg);
     CfrCallbacks cb = { 0 };
     cb.damage = on_damage;
+    cb.image_damage = on_image_damage;
     cfr_set_callbacks(vt, &cb, NULL);
 
     char seq[4096];

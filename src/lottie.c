@@ -441,7 +441,7 @@ static void lt_damage_placement(CfrTerm *vt, int idx)
     if (bot >= vt->rows)
         bot = vt->rows - 1;
     for (int r = top; r <= bot; r++)
-        cfr_damage_row(vt, r);
+        cfr_damage_image_row(vt, r);
 }
 
 static void lt_damage_all_placements(CfrTerm *vt, LtRec *rec)

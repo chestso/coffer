@@ -476,6 +476,13 @@ struct CfrTerm
     CfrRect damage;
     bool damage_dirty;
 
+    /* Image/overlay damage: a second accumulator for placement pixels
+     * (sixel, iTerm2, kitty, Lottie). Kept separate from grid-content damage
+     * so a host can re-composite an animated image without re-rendering the
+     * text grid that sits over it. Same union-rect shape as `damage`. */
+    CfrRect image_damage;
+    bool image_damage_dirty;
+
     /* Cursor position/visibility at the last cfr_damage_flush. A cursor-only
      * move (CUP, arrows) changes no grid cell and so emits no damage; flush
      * folds it in by dirtying the old and new cursor cells. */
@@ -893,6 +900,11 @@ void cfr_damage_cursor(CfrTerm *vt);
  * covers, since the accumulator keeps a single union rect. */
 void cfr_damage_span(CfrTerm *vt, int start_row, int start_col, int end_row,
                      int end_col);
+/* Image-channel variants: union into image_damage instead of damage. Used
+ * by image/Lottie placement code so animation pixels never dirty the grid. */
+void cfr_damage_image_span(CfrTerm *vt, int start_row, int start_col,
+                           int end_row, int end_col);
+void cfr_damage_image_row(CfrTerm *vt, int row);
 
 /* Scrollback (scrollback.c). */
 /* Append one row. `src` is the page that `src_cells`' style/grapheme/
