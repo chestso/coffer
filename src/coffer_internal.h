@@ -458,16 +458,21 @@ struct CfrTerm
 
     /* Kitty keyboard protocol flag stack. Index 0 is always the active
      * baseline (zero = protocol off, identical to legacy behaviour);
-     * pushes increment depth, pops decrement it. The stack is bounded:
-     * pushing past depth 15 silently overwrites the top, matching
-     * kitty's own implementation. The currently active flag mask is
-     * always kitty_kb_stack[kitty_kb_depth]. We honour bits 0x1
-     * (Disambiguate escape codes) and 0x8 (Report all keys as escape
-     * codes); the other documented flags (0x2 event types, 0x4 alt
-     * keys, 0x10 associated text) are accepted-and-stored but do not
-     * yet affect emit behaviour — see FOLLOWUPS.md. */
+     * pushes increment depth, pops decrement it. The stack is bounded at
+     * 16 entries; a push into a full stack evicts the oldest entry, as
+     * the protocol requires. The currently active flag mask is always
+     * kitty_kb_stack[kitty_kb_depth]. The main and alternate screens each
+     * own a stack: the pairs are swapped when the screen switches, so the
+     * visible screen's stack is always the live one. We honour bits 0x1
+     * (Disambiguate escape codes), 0x2 (Report event types) and 0x8
+     * (Report all keys as escape codes); 0x4 (alternate keys) and 0x10
+     * (associated text) are accepted-and-stored but do not affect emit
+     * behaviour — see FOLLOWUPS.md. */
     uint32_t kitty_kb_stack[16];
     uint8_t kitty_kb_depth;
+    /* The inactive screen's stack, swapped in on a screen switch. */
+    uint32_t kitty_kb_saved_stack[16];
+    uint8_t kitty_kb_saved_depth;
 
     /* Title — owned, NUL-terminated. */
     char *title;
@@ -822,6 +827,13 @@ void cfr_dyn_color_reset_all(CfrTerm *vt);
 
 /* Output emit (keys.c). */
 void cfr_emit_bytes(CfrTerm *vt, const uint8_t *bytes, size_t len);
+
+/* Kitty keyboard protocol plumbing (keys.c). The main and alternate screens
+ * own independent flag stacks; screen_switch swaps the live one whenever the
+ * visible screen changes, and reset_all clears both (RIS and the input-state
+ * recovery). */
+void cfr_kitty_kb_screen_switch(CfrTerm *vt);
+void cfr_kitty_kb_reset_all(CfrTerm *vt);
 
 /* Image decoding (image_decode.c). Decodes PNG/JPEG/etc. to RGBA. */
 uint8_t *cfr_image_decode(const uint8_t *data, size_t len, int *w, int *h);

@@ -9,26 +9,17 @@ script engine, the image store); this file tracks what is still open.
 
 ### Kitty keyboard protocol — remaining flags
 
-Implemented: **flag 0x1** (Disambiguate escape codes) and **flag 0x8**
-(Report all keys as escape codes). Push/pop/set/query of the flag
-stack is wired in `csi.c` and the four special-key paths plus the
-Ctrl/Alt+ASCII text path in `keys.c` honour the active flags.
-Coverage in `tests/test_cfr_keys.c`.
+Implemented: **flag 0x1** (Disambiguate escape codes), **flag 0x2**
+(Report event types) and **flag 0x8** (Report all keys as escape codes).
+Push/pop/set/query of the flag stack is wired in `csi.c` (one stack per
+screen, oldest entry evicted when full) and every encoder in `keys.c`
+honours the active flags through a single legacy/CSI-u decision.
+`cfr_send_key_event()` carries the event type, `cfr_send_key_code_event()`
+carries a printable key's unshifted and shifted codepoints, and a repeat
+without 0x2 stays the legacy press. Coverage in `tests/test_cfr_keys.c`.
 
-The remaining three flags are accepted-and-stored on the stack but
-have no behavioural effect:
-
-- **0x2 — Report event types** (press / repeat / release). The encoder
-  has to be told the event type, so this is an API addition before it is
-  a VT one: `cfr_send_key()` grows an event argument (`keys.c`), and the
-  host's platform layer supplies it — portty's SDL3 backend has
-  `SDL_EVENT_KEY_UP` and a repeat flag on `SDL_EVENT_KEY_DOWN`. Encoding:
-  `CSI <code>;<mods>:<event>u` where event is 1=press, 2=repeat,
-  3=release.
-
-  **Benefit:** Enables applications to distinguish between initial key
-  press, auto-repeat, and key release. Critical for games, text editors
-  with held-key behavior, and accessibility tools.
+The remaining two flags are accepted-and-stored on the stack but have
+no behavioural effect:
 
 - **0x4 — Report alternate keys**. Sends both the keysym and the
   shifted/base alternate (`CSI <code>:<alt>:<base>;<mods>u`). Requires

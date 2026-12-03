@@ -852,6 +852,116 @@ static void test_event_release_needs_the_flag(void)
     cfr_free(vt);
 }
 
+/* The other half of the rule: a release has no encoding without the flag,
+ * but a repeat does. The legacy protocol reports autorepeat as a press, so a
+ * held arrow or Backspace keeps working in a shell that never pushed
+ * `CSI > 2 u`; only the event sub-field needs the flag. */
+static void test_event_repeat_without_the_flag_is_a_press(void)
+{
+    CfrTerm *vt = make_term();
+
+    clear_output();
+    cfr_send_key_event(vt, CFR_KEY_LEFT, CFR_MOD_NONE, CFR_KEY_REPEAT);
+    ASSERT_STR_EQ(g_output_buf, "\x1b[D");
+
+    clear_output();
+    cfr_send_key_event(vt, CFR_KEY_F5, CFR_MOD_NONE, CFR_KEY_REPEAT);
+    ASSERT_STR_EQ(g_output_buf, "\x1b[15~");
+
+    clear_output();
+    cfr_send_key_event(vt, CFR_KEY_F2, CFR_MOD_NONE, CFR_KEY_REPEAT);
+    ASSERT_STR_EQ(g_output_buf, "\x1bOQ");
+
+    clear_output();
+    cfr_send_key_event(vt, CFR_KEY_UP, CFR_MOD_CTRL, CFR_KEY_REPEAT);
+    ASSERT_STR_EQ(g_output_buf, "\x1b[1;5A");
+    cfr_free(vt);
+}
+
+/* DECCKM changes the bare form of a repeat exactly as it changes a press. */
+static void test_event_repeat_follows_decckm(void)
+{
+    CfrTerm *vt = make_term();
+    feed(vt, "\x1b[?1h");
+    clear_output();
+    cfr_send_key_event(vt, CFR_KEY_LEFT, CFR_MOD_NONE, CFR_KEY_REPEAT);
+    ASSERT_STR_EQ(g_output_buf, "\x1bOD");
+    cfr_free(vt);
+}
+
+/* Enter, Tab and Backspace keep their legacy byte under the flag, so their
+ * repeat is that byte again: the spec's exception withholds the release, not
+ * the autorepeat. */
+static void test_event_repeat_legacy_special_keys(void)
+{
+    CfrTerm *vt = make_term();
+    feed(vt, "\x1b[>2u");
+
+    clear_output();
+    cfr_send_key_event(vt, CFR_KEY_ENTER, CFR_MOD_NONE, CFR_KEY_REPEAT);
+    ASSERT_STR_EQ(g_output_buf, "\r");
+
+    clear_output();
+    cfr_send_key_event(vt, CFR_KEY_TAB, CFR_MOD_NONE, CFR_KEY_REPEAT);
+    ASSERT_STR_EQ(g_output_buf, "\t");
+
+    clear_output();
+    cfr_send_key_event(vt, CFR_KEY_TAB, CFR_MOD_SHIFT, CFR_KEY_REPEAT);
+    ASSERT_STR_EQ(g_output_buf, "\x1b[Z");
+
+    clear_output();
+    cfr_send_key_event(vt, CFR_KEY_BACKSPACE, CFR_MOD_NONE, CFR_KEY_REPEAT);
+    ASSERT_STR_EQ(g_output_buf, "\x7f");
+
+    clear_output();
+    cfr_send_key_event(vt, CFR_KEY_ESCAPE, CFR_MOD_NONE, CFR_KEY_REPEAT);
+    ASSERT_STR_EQ(g_output_buf, "\x1b[27;1:2u");
+    cfr_free(vt);
+}
+
+/* A control byte has no event sub-field: Ctrl+W held repeats as the control
+ * byte it always was, so word-erase keeps working. */
+static void test_event_repeat_control_byte_is_a_press(void)
+{
+    CfrTerm *vt = make_term();
+    feed(vt, "\x1b[>2u");
+    clear_output();
+    cfr_send_text_event(vt, "w", 1, CFR_MOD_CTRL, CFR_KEY_REPEAT);
+    ASSERT_EQ(g_output_len, (size_t)1);
+    ASSERT_EQ((unsigned char)g_output_buf[0], 0x17u);
+    cfr_free(vt);
+}
+
+/* Text repeats as text: `Report event types` alone does not turn a letter
+ * into an escape code, and a release of that letter produces nothing. */
+static void test_event_repeat_text_is_a_press(void)
+{
+    CfrTerm *vt = make_term();
+    feed(vt, "\x1b[>2u");
+
+    clear_output();
+    cfr_send_text_event(vt, "a", 1, CFR_MOD_NONE, CFR_KEY_REPEAT);
+    ASSERT_STR_EQ(g_output_buf, "a");
+
+    clear_output();
+    cfr_send_text_event(vt, "ä", 2, CFR_MOD_NONE, CFR_KEY_REPEAT);
+    ASSERT_STR_EQ(g_output_buf, "ä");
+    cfr_free(vt);
+}
+
+/* modifyOtherKeys has no event types either: a repeat is the same sequence
+ * again. */
+static void test_event_repeat_modify_other_keys(void)
+{
+    CfrTerm *vt = make_term();
+    feed(vt, "\x1b[>4;1m");
+    feed(vt, "\x1b[>2u");
+    clear_output();
+    cfr_send_key_event(vt, CFR_KEY_ENTER, CFR_MOD_CTRL, CFR_KEY_REPEAT);
+    ASSERT_STR_EQ(g_output_buf, "\x1b[27;5;13~");
+    cfr_free(vt);
+}
+
 /* A press is byte-for-byte the legacy sequence, flag or no flag: event
  * type 1 is the default and is never written out. */
 static void test_event_press_is_unchanged(void)
@@ -899,8 +1009,9 @@ static void test_event_tilde_key(void)
     cfr_free(vt);
 }
 
-/* F1-F4: a bare press keeps the SS3 form, an event uses the xterm
- * CSI 1 ; mods form with the key's own letter (F2 stays Q, F3 stays R). */
+/* F1-F4: a bare press keeps the SS3 form, an event uses the CSI form.
+ * F3 has no `CSI 1;mods R` form — `CSI R` clashes with the cursor
+ * position report — so it is encoded as `CSI 13;mods ~`. */
 static void test_event_ss3_key_keeps_its_letter(void)
 {
     CfrTerm *vt = make_term();
@@ -916,7 +1027,7 @@ static void test_event_ss3_key_keeps_its_letter(void)
 
     clear_output();
     cfr_send_key_event(vt, CFR_KEY_F3, CFR_MOD_SHIFT, CFR_KEY_PRESS);
-    ASSERT_STR_EQ(g_output_buf, "\x1b[1;2R");
+    ASSERT_STR_EQ(g_output_buf, "\x1b[13;2~");
     cfr_free(vt);
 }
 
@@ -941,7 +1052,7 @@ static void test_event_csi_u_key(void)
 }
 
 /* Text is not an event: without Report all keys as escape codes a letter
- * stays a letter, and its repeat/release produce nothing. */
+ * stays a letter, and a release produces nothing. */
 static void test_event_text_has_no_release(void)
 {
     CfrTerm *vt = make_term();
@@ -949,10 +1060,6 @@ static void test_event_text_has_no_release(void)
     clear_output();
     cfr_send_text_event(vt, "a", 1, CFR_MOD_NONE, CFR_KEY_PRESS);
     ASSERT_STR_EQ(g_output_buf, "a");
-
-    clear_output();
-    cfr_send_text_event(vt, "a", 1, CFR_MOD_NONE, CFR_KEY_REPEAT);
-    ASSERT_EQ(g_output_len, 0);
 
     clear_output();
     cfr_send_text_event(vt, "a", 1, CFR_MOD_NONE, CFR_KEY_RELEASE);
@@ -1054,6 +1161,361 @@ static void test_event_ignores_decckm(void)
     cfr_free(vt);
 }
 
+/* ------------------------------------------------------------------ */
+/* Legacy encoding tables                                              */
+/* ------------------------------------------------------------------ */
+
+/* The C0 keys keep the protocol's legacy bytes under modifiers: Alt
+ * prefixes ESC, Ctrl+Backspace is 0x08 (the word-erase byte), and
+ * Alt+Shift+Tab is ESC ESC [Z. */
+static void test_legacy_c0_modifiers(void)
+{
+    CfrTerm *vt = make_term();
+
+    clear_output();
+    cfr_send_key(vt, CFR_KEY_ENTER, CFR_MOD_ALT);
+    ASSERT_STR_EQ(g_output_buf, "\x1b\r");
+
+    clear_output();
+    cfr_send_key(vt, CFR_KEY_ENTER, CFR_MOD_CTRL | CFR_MOD_ALT);
+    ASSERT_STR_EQ(g_output_buf, "\x1b\r");
+
+    clear_output();
+    cfr_send_key(vt, CFR_KEY_ESCAPE, CFR_MOD_ALT);
+    ASSERT_STR_EQ(g_output_buf, "\x1b\x1b");
+
+    clear_output();
+    cfr_send_key(vt, CFR_KEY_BACKSPACE, CFR_MOD_CTRL);
+    ASSERT_STR_EQ(g_output_buf, "\x08");
+
+    clear_output();
+    cfr_send_key(vt, CFR_KEY_BACKSPACE, CFR_MOD_ALT);
+    ASSERT_STR_EQ(g_output_buf, "\x1b\x7f");
+
+    clear_output();
+    cfr_send_key(vt, CFR_KEY_BACKSPACE, CFR_MOD_CTRL | CFR_MOD_ALT);
+    ASSERT_STR_EQ(g_output_buf, "\x1b\x08");
+
+    clear_output();
+    cfr_send_key(vt, CFR_KEY_TAB, CFR_MOD_ALT);
+    ASSERT_STR_EQ(g_output_buf, "\x1b\t");
+
+    clear_output();
+    cfr_send_key(vt, CFR_KEY_TAB, CFR_MOD_CTRL);
+    ASSERT_STR_EQ(g_output_buf, "\t");
+
+    clear_output();
+    cfr_send_key(vt, CFR_KEY_TAB, CFR_MOD_SHIFT | CFR_MOD_ALT);
+    ASSERT_STR_EQ(g_output_buf, "\x1b\x1b[Z");
+    cfr_free(vt);
+}
+
+/* The legacy ctrl table: the digits and punctuation that map to a C0
+ * byte, and the keys it leaves untouched. */
+static void test_legacy_ctrl_mapping(void)
+{
+    static const struct
+    {
+        uint32_t key;
+        uint8_t byte;
+    } mapped[] = {
+        { '2', 0x00 },
+        { '3', 0x1b },
+        { '4', 0x1c },
+        { '5', 0x1d },
+        { '6', 0x1e },
+        { '7', 0x1f },
+        { '8', 0x7f },
+        { '/', 0x1f },
+        { '[', 0x1b },
+        { '\\', 0x1c },
+        { ']', 0x1d },
+        { '^', 0x1e },
+        { '_', 0x1f },
+        { '~', 0x1e },
+        { 'a', 0x01 },
+        { 'z', 0x1a },
+        { ' ', 0x00 },
+        { '@', 0x00 },
+        { '?', 0x7f },
+    };
+    for (size_t i = 0; i < sizeof(mapped) / sizeof(mapped[0]); i++) {
+        CfrTerm *vt = make_term();
+        clear_output();
+        cfr_send_key_code(vt, mapped[i].key, 0, CFR_MOD_CTRL);
+        ASSERT_EQ(g_output_len, (size_t)1);
+        ASSERT_EQ((unsigned char)g_output_buf[0], mapped[i].byte);
+        cfr_free(vt);
+    }
+
+    /* Keys the table leaves untouched by ctrl. */
+    static const uint32_t untouched[] = { '0', '1', '9', ';', ',' };
+    for (size_t i = 0; i < sizeof(untouched) / sizeof(untouched[0]); i++) {
+        CfrTerm *vt = make_term();
+        clear_output();
+        cfr_send_key_code(vt, untouched[i], 0, CFR_MOD_CTRL);
+        ASSERT_EQ(g_output_len, (size_t)1);
+        ASSERT_EQ((unsigned char)g_output_buf[0], (unsigned char)untouched[i]);
+        cfr_free(vt);
+    }
+}
+
+/* Shift and Ctrl together are not a legacy combination: the key is CSI-u
+ * with the unshifted codepoint so the application gets both modifier
+ * bits. Shift folds into the key for Shift+Alt. */
+static void test_legacy_ctrl_shift_text(void)
+{
+    CfrTerm *vt = make_term();
+
+    clear_output();
+    cfr_send_key_code(vt, 'a', 'A', CFR_MOD_CTRL | CFR_MOD_SHIFT);
+    ASSERT_STR_EQ(g_output_buf, "\x1b[97;6u");
+
+    clear_output();
+    cfr_send_key_code(vt, '1', '!', CFR_MOD_CTRL | CFR_MOD_SHIFT);
+    ASSERT_STR_EQ(g_output_buf, "\x1b[49;6u");
+
+    clear_output();
+    cfr_send_key_code(vt, '1', '!', CFR_MOD_CTRL);
+    ASSERT_STR_EQ(g_output_buf, "1");
+
+    clear_output();
+    cfr_send_key_code(vt, '1', '!', CFR_MOD_ALT | CFR_MOD_SHIFT);
+    ASSERT_STR_EQ(g_output_buf, "\x1b!");
+
+    clear_output();
+    cfr_send_key_code(vt, ' ', 0, CFR_MOD_CTRL | CFR_MOD_SHIFT);
+    ASSERT_EQ(g_output_len, (size_t)1);
+    ASSERT_EQ((unsigned char)g_output_buf[0], 0x00u);
+    cfr_free(vt);
+}
+
+/* The lock modifiers are not part of the legacy encoding, and are
+ * reported once the application asks for an enhancement. */
+static void test_legacy_masks_lock_modifiers(void)
+{
+    CfrTerm *vt = make_term();
+    clear_output();
+    cfr_send_key_code(vt, 'a', 'A', CFR_MOD_CTRL | CFR_MOD_CAPS_LOCK);
+    ASSERT_EQ(g_output_len, (size_t)1);
+    ASSERT_EQ((unsigned char)g_output_buf[0], 0x01u);
+
+    feed(vt, "\x1b[>8u"); /* report all keys as escape codes */
+    clear_output();
+    cfr_send_key_code(vt, 'a', 'A', CFR_MOD_CAPS_LOCK | CFR_MOD_NUM_LOCK);
+    ASSERT_STR_EQ(g_output_buf, "\x1b[97;193u");
+    cfr_free(vt);
+}
+
+/* ------------------------------------------------------------------ */
+/* Disambiguate and Report all                                         */
+/* ------------------------------------------------------------------ */
+
+/* Disambiguate exists to separate Escape from the start of an escape
+ * code, so the bare key becomes CSI 27u. Enter, Tab and Backspace keep
+ * their legacy bytes. */
+static void test_disambiguate_bare_keys(void)
+{
+    CfrTerm *vt = make_term();
+    feed(vt, "\x1b[>1u");
+
+    clear_output();
+    cfr_send_key(vt, CFR_KEY_ESCAPE, CFR_MOD_NONE);
+    ASSERT_STR_EQ(g_output_buf, "\x1b[27u");
+
+    clear_output();
+    cfr_send_key(vt, CFR_KEY_ENTER, CFR_MOD_NONE);
+    ASSERT_STR_EQ(g_output_buf, "\r");
+
+    clear_output();
+    cfr_send_key(vt, CFR_KEY_TAB, CFR_MOD_NONE);
+    ASSERT_STR_EQ(g_output_buf, "\t");
+
+    clear_output();
+    cfr_send_key(vt, CFR_KEY_BACKSPACE, CFR_MOD_NONE);
+    ASSERT_STR_EQ(g_output_buf, "\x7f");
+    cfr_free(vt);
+}
+
+/* DECCKM is a legacy-mode form: under an enhancement the arrows use the
+ * canonical CSI form, and bare F1/F2/F4 lose the SS3 spelling. */
+static void test_disambiguate_cursor_and_function_keys(void)
+{
+    CfrTerm *vt = make_term();
+    feed(vt, "\x1b[?1h"); /* DECCKM */
+    feed(vt, "\x1b[>1u");
+
+    clear_output();
+    cfr_send_key(vt, CFR_KEY_UP, CFR_MOD_NONE);
+    ASSERT_STR_EQ(g_output_buf, "\x1b[A");
+
+    clear_output();
+    cfr_send_key(vt, CFR_KEY_HOME, CFR_MOD_NONE);
+    ASSERT_STR_EQ(g_output_buf, "\x1b[H");
+
+    clear_output();
+    cfr_send_key(vt, CFR_KEY_F1, CFR_MOD_NONE);
+    ASSERT_STR_EQ(g_output_buf, "\x1b[P");
+
+    clear_output();
+    cfr_send_key(vt, CFR_KEY_F2, CFR_MOD_NONE);
+    ASSERT_STR_EQ(g_output_buf, "\x1b[Q");
+
+    clear_output();
+    cfr_send_key(vt, CFR_KEY_F4, CFR_MOD_NONE);
+    ASSERT_STR_EQ(g_output_buf, "\x1b[S");
+    cfr_free(vt);
+}
+
+/* Report all keys as escape codes turns a text key into a CSI-u key
+ * event, with the unshifted codepoint and the modifiers as given. */
+static void test_report_all_text_key(void)
+{
+    CfrTerm *vt = make_term();
+    feed(vt, "\x1b[>10u"); /* report all + report event types */
+
+    clear_output();
+    cfr_send_key_code_event(vt, 'a', 'A', CFR_MOD_NONE, CFR_KEY_PRESS);
+    ASSERT_STR_EQ(g_output_buf, "\x1b[97u");
+
+    clear_output();
+    cfr_send_key_code_event(vt, 'a', 'A', CFR_MOD_SHIFT, CFR_KEY_PRESS);
+    ASSERT_STR_EQ(g_output_buf, "\x1b[97;2u");
+
+    clear_output();
+    cfr_send_key_code_event(vt, 'a', 'A', CFR_MOD_SHIFT, CFR_KEY_REPEAT);
+    ASSERT_STR_EQ(g_output_buf, "\x1b[97;2:2u");
+
+    clear_output();
+    cfr_send_key_code_event(vt, 'a', 'A', CFR_MOD_SHIFT, CFR_KEY_RELEASE);
+    ASSERT_STR_EQ(g_output_buf, "\x1b[97;2:3u");
+
+    /* A key with no text, and a non-ASCII key, use the same form. */
+    clear_output();
+    cfr_send_key_code_event(vt, 0x00e9, 0x00c9, CFR_MOD_NONE, CFR_KEY_PRESS);
+    ASSERT_STR_EQ(g_output_buf, "\x1b[233u");
+    cfr_free(vt);
+}
+
+/* Modifier keys exist only under Report all keys as escape codes, and
+ * carry their own bit on the press and its absence on the release. */
+static void test_report_all_modifier_keys(void)
+{
+    CfrTerm *vt = make_term();
+
+    clear_output();
+    cfr_send_key(vt, CFR_KEY_LEFT_SHIFT, CFR_MOD_SHIFT);
+    ASSERT_EQ(g_output_len, (size_t)0);
+
+    feed(vt, "\x1b[>10u");
+    clear_output();
+    cfr_send_key(vt, CFR_KEY_LEFT_CONTROL, CFR_MOD_CTRL);
+    ASSERT_STR_EQ(g_output_buf, "\x1b[57442;5u");
+
+    clear_output();
+    cfr_send_key_event(vt, CFR_KEY_LEFT_CONTROL, CFR_MOD_NONE,
+                       CFR_KEY_RELEASE);
+    ASSERT_STR_EQ(g_output_buf, "\x1b[57442;1:3u");
+
+    clear_output();
+    cfr_send_key(vt, CFR_KEY_CAPS_LOCK, CFR_MOD_CAPS_LOCK);
+    ASSERT_STR_EQ(g_output_buf, "\x1b[57358;65u");
+    cfr_free(vt);
+}
+
+/* Keypad keys are their normal equivalents in the legacy encoding and
+ * dedicated functional numbers under an enhancement. */
+static void test_keypad_keys(void)
+{
+    CfrTerm *vt = make_term();
+
+    clear_output();
+    cfr_send_key(vt, CFR_KEY_KP_ENTER, CFR_MOD_NONE);
+    ASSERT_STR_EQ(g_output_buf, "\r");
+
+    clear_output();
+    cfr_send_key(vt, CFR_KEY_KP_5, CFR_MOD_CTRL);
+    ASSERT_EQ(g_output_len, (size_t)1);
+    ASSERT_EQ((unsigned char)g_output_buf[0], 0x1dU);
+
+    feed(vt, "\x1b[>1u");
+    clear_output();
+    cfr_send_key(vt, CFR_KEY_KP_5, CFR_MOD_NONE);
+    ASSERT_STR_EQ(g_output_buf, "\x1b[57404u");
+
+    clear_output();
+    cfr_send_key(vt, CFR_KEY_KP_ENTER, CFR_MOD_NONE);
+    ASSERT_STR_EQ(g_output_buf, "\x1b[57414u");
+    cfr_free(vt);
+}
+
+/* ------------------------------------------------------------------ */
+/* Stack lifetime                                                      */
+/* ------------------------------------------------------------------ */
+
+/* The main and alternate screens own independent flag stacks. */
+static void test_kitty_stack_per_screen(void)
+{
+    CfrTerm *vt = make_term();
+    feed(vt, "\x1b[>1u");
+    ASSERT_EQ(cfr_get_kitty_kb_flags(vt), 1u);
+
+    feed(vt, "\x1b[?1049h"); /* enter the alternate screen */
+    ASSERT_EQ(cfr_get_kitty_kb_flags(vt), 0u);
+
+    feed(vt, "\x1b[>8u");
+    ASSERT_EQ(cfr_get_kitty_kb_flags(vt), 8u);
+
+    feed(vt, "\x1b[?1049l"); /* back to the main screen */
+    ASSERT_EQ(cfr_get_kitty_kb_flags(vt), 1u);
+
+    feed(vt, "\x1b[?1049h"); /* the alt stack is preserved */
+    ASSERT_EQ(cfr_get_kitty_kb_flags(vt), 8u);
+
+    feed(vt, "\x1b[?1049l");
+    ASSERT_EQ(cfr_get_kitty_kb_flags(vt), 1u);
+    cfr_free(vt);
+}
+
+/* A push into a full stack evicts the oldest entry, never the newest. */
+static void test_kitty_stack_evicts_oldest(void)
+{
+    CfrTerm *vt = make_term();
+    for (int i = 1; i <= 15; ++i) {
+        char seq[16];
+        snprintf(seq, sizeof(seq), "\x1b[>%du", i);
+        feed(vt, seq);
+    }
+    ASSERT_EQ((int)vt->kitty_kb_depth, 15);
+    ASSERT_EQ(vt->kitty_kb_stack[1], 1u);
+    ASSERT_EQ(vt->kitty_kb_stack[15], 15u);
+
+    feed(vt, "\x1b[>7u");
+    ASSERT_EQ((int)vt->kitty_kb_depth, 15);
+    ASSERT_EQ(vt->kitty_kb_stack[1], 2u); /* the first push is gone */
+    ASSERT_EQ(vt->kitty_kb_stack[14], 15u);
+    ASSERT_EQ(vt->kitty_kb_stack[15], 7u);
+    cfr_free(vt);
+}
+
+/* The input-state recovery clears both screens' stacks. */
+static void test_reset_input_state_clears_both_screens(void)
+{
+    CfrTerm *vt = make_term();
+    feed(vt, "\x1b[>1u");
+    feed(vt, "\x1b[?1049h");
+    feed(vt, "\x1b[>8u");
+
+    cfr_reset_input_state(vt);
+    ASSERT_EQ(cfr_get_kitty_kb_flags(vt), 0u);
+
+    feed(vt, "\x1b[?1049l");
+    ASSERT_EQ(cfr_get_kitty_kb_flags(vt), 0u);
+    feed(vt, "\x1b[?1049h");
+    ASSERT_EQ(cfr_get_kitty_kb_flags(vt), 0u);
+    cfr_free(vt);
+}
+
 int main(int argc, char **argv)
 {
     test_parse_args(argc, argv);
@@ -1100,6 +1562,12 @@ int main(int argc, char **argv)
     RUN_TEST(test_reset_clears_screen);
     RUN_TEST(test_kitty_kb_pop_all);
     RUN_TEST(test_event_release_needs_the_flag);
+    RUN_TEST(test_event_repeat_without_the_flag_is_a_press);
+    RUN_TEST(test_event_repeat_follows_decckm);
+    RUN_TEST(test_event_repeat_legacy_special_keys);
+    RUN_TEST(test_event_repeat_control_byte_is_a_press);
+    RUN_TEST(test_event_repeat_text_is_a_press);
+    RUN_TEST(test_event_repeat_modify_other_keys);
     RUN_TEST(test_event_press_is_unchanged);
     RUN_TEST(test_event_carries_modifiers);
     RUN_TEST(test_event_tilde_key);
@@ -1112,5 +1580,17 @@ int main(int argc, char **argv)
     RUN_TEST(test_event_after_pop);
     RUN_TEST(test_event_modify_other_keys_has_no_release);
     RUN_TEST(test_event_ignores_decckm);
+    RUN_TEST(test_legacy_c0_modifiers);
+    RUN_TEST(test_legacy_ctrl_mapping);
+    RUN_TEST(test_legacy_ctrl_shift_text);
+    RUN_TEST(test_legacy_masks_lock_modifiers);
+    RUN_TEST(test_disambiguate_bare_keys);
+    RUN_TEST(test_disambiguate_cursor_and_function_keys);
+    RUN_TEST(test_report_all_text_key);
+    RUN_TEST(test_report_all_modifier_keys);
+    RUN_TEST(test_keypad_keys);
+    RUN_TEST(test_kitty_stack_per_screen);
+    RUN_TEST(test_kitty_stack_evicts_oldest);
+    RUN_TEST(test_reset_input_state_clears_both_screens);
     TEST_SUMMARY();
 }

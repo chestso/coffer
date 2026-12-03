@@ -129,6 +129,8 @@ void cfr_set_altscreen(CfrTerm *vt, bool on, bool save_restore_cursor)
 
         vt->in_altscreen = true;
         vt->modes[CFR_MODE_ALTSCREEN] = true;
+        /* Each screen owns its kitty keyboard flag stack. */
+        cfr_kitty_kb_screen_switch(vt);
         /* DECSET 1049 also moves cursor to home. */
         if (save_restore_cursor)
             cfr_cursor_set(vt, 0, 0);
@@ -139,6 +141,7 @@ void cfr_set_altscreen(CfrTerm *vt, bool on, bool save_restore_cursor)
 
         vt->in_altscreen = false;
         vt->modes[CFR_MODE_ALTSCREEN] = false;
+        cfr_kitty_kb_screen_switch(vt);
 
         /* The main grid was saved when entering the alt screen. If the
          * terminal was resized while on the alt screen (e.g. a
@@ -189,11 +192,11 @@ void cfr_reset_input_state(CfrTerm *vt)
     bool prev_modes[32];
     memcpy(prev_modes, vt->modes, sizeof(prev_modes));
 
-    /* Kitty keyboard protocol: pop the whole stack. A program that
+    /* Kitty keyboard protocol: clear both screens' stacks. A program that
      * pushed the flags and died leaves them set for the rest of the
      * session, which routes every Ctrl+key through CSI-u and leaves
      * the shell unable to read a line. */
-    cfr_kitty_kb_pop(vt, 0);
+    cfr_kitty_kb_reset_all(vt);
 
     /* xterm modifyOtherKeys (DECSET ?2): modified keys are reported
      * as CSI 27;<mod>;<code>~, which readline does not understand. */
@@ -298,10 +301,10 @@ void cfr_reset(CfrTerm *vt)
     vt->insert_mode = false;
     vt->modify_other_keys = 0;
 
-    /* Pop every kitty keyboard flag. Without this, a TUI that pushed
-     * `CSI > 1 u` and crashed leaves Ctrl+letter routed through
-     * CSI-u, breaking the shell. */
-    cfr_kitty_kb_pop(vt, 0);
+    /* Clear every kitty keyboard flag, on both screens. Without this, a
+     * TUI that pushed `CSI > 1 u` and crashed leaves Ctrl+letter routed
+     * through CSI-u, breaking the shell. */
+    cfr_kitty_kb_reset_all(vt);
 
     /* RIS clears scrollback too — `reset` must behave like a fresh
      * terminal, not like `clear`. bash's `reset` runs `tput reset`,

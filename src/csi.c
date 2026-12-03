@@ -715,11 +715,15 @@ void cfr_csi_dispatch(CfrTerm *vt, uint8_t final)
             cfr_emit_bytes(vt, (const uint8_t *)buf, (size_t)n);
         } else if (has_intermediate(vt, '>')) {
             /* CSI > flags u — kitty keyboard push. The new top of the
-             * stack is `flags`. If the stack is full, overwrite the
-             * top in place rather than dropping the request. */
+             * stack is `flags` (zero when omitted). A push into a full
+             * stack evicts the oldest entry, as the protocol requires. */
             uint32_t flags = (uint32_t)param_or(vt, 0, 0);
-            if (vt->kitty_kb_depth + 1 < 16)
+            if (vt->kitty_kb_depth < 15) {
                 vt->kitty_kb_depth++;
+            } else {
+                memmove(&vt->kitty_kb_stack[1], &vt->kitty_kb_stack[2],
+                        14 * sizeof(vt->kitty_kb_stack[0]));
+            }
             vt->kitty_kb_stack[vt->kitty_kb_depth] = flags;
         } else if (has_intermediate(vt, '<')) {
             /* CSI < n u — kitty keyboard pop n levels (default 1).

@@ -245,7 +245,11 @@ typedef enum
     CFR_MOD_SHIFT = 1u << 0,
     CFR_MOD_ALT = 1u << 1,
     CFR_MOD_CTRL = 1u << 2,
-    CFR_MOD_META = 1u << 3,
+    CFR_MOD_SUPER = 1u << 3,
+    CFR_MOD_HYPER = 1u << 4,
+    CFR_MOD_META = 1u << 5,
+    CFR_MOD_CAPS_LOCK = 1u << 6,
+    CFR_MOD_NUM_LOCK = 1u << 7,
 } CfrMods;
 
 typedef enum
@@ -295,6 +299,29 @@ typedef enum
     CFR_KEY_KP_DIVIDE,
     CFR_KEY_KP_ENTER,
     CFR_KEY_KP_EQUAL,
+    /* Functional keys with no legacy encoding. Their CSI-u numbers are the
+     * ones in the kitty keyboard protocol's functional key table; the
+     * modifier keys only exist under `Report all keys as escape codes`. */
+    CFR_KEY_MENU,
+    CFR_KEY_CAPS_LOCK,
+    CFR_KEY_SCROLL_LOCK,
+    CFR_KEY_NUM_LOCK,
+    CFR_KEY_PRINT_SCREEN,
+    CFR_KEY_PAUSE,
+    CFR_KEY_LEFT_SHIFT,
+    CFR_KEY_LEFT_CONTROL,
+    CFR_KEY_LEFT_ALT,
+    CFR_KEY_LEFT_SUPER,
+    CFR_KEY_LEFT_HYPER,
+    CFR_KEY_LEFT_META,
+    CFR_KEY_RIGHT_SHIFT,
+    CFR_KEY_RIGHT_CONTROL,
+    CFR_KEY_RIGHT_ALT,
+    CFR_KEY_RIGHT_SUPER,
+    CFR_KEY_RIGHT_HYPER,
+    CFR_KEY_RIGHT_META,
+    CFR_KEY_ISO_LEVEL3_SHIFT,
+    CFR_KEY_ISO_LEVEL5_SHIFT,
 } CfrKey;
 
 typedef enum
@@ -520,9 +547,10 @@ size_t cfr_input_write(CfrTerm *vt, const uint8_t *bytes, size_t len);
 void cfr_damage_flush(CfrTerm *vt);
 
 /* Key event types, from the kitty keyboard protocol's `Report event types`
- * enhancement (`CSI > 2 u`). A terminal reports a press only; repeat and
- * release exist only after the program pushes that flag, and only for keys
- * whose encoding has a modifiers field to carry the type. */
+ * enhancement (`CSI > 2 u`). Without that flag the terminal reports presses
+ * only and an autorepeat is another press; repeat and release events exist
+ * only after the program pushes it, and only for keys whose encoding has a
+ * modifiers field to carry the type. */
 typedef enum CfrKeyEvent
 {
     CFR_KEY_PRESS = 1,
@@ -533,14 +561,29 @@ typedef enum CfrKeyEvent
 void cfr_send_key(CfrTerm *vt, CfrKey key, CfrMods mods);
 void cfr_send_text(CfrTerm *vt, const char *utf8, size_t len, CfrMods mods);
 
-/* The event-aware forms. Anything the protocol cannot express — a legacy
- * key byte, xterm modifyOtherKeys, text — is dropped rather than guessed at,
- * so a release always means "the program asked for event types and this key
- * has an escape-code form". */
+/* The event-aware forms. A press is the legacy encoding unchanged. A repeat
+ * carries the event sub-field when the program pushed `Report event types`
+ * and falls back to the press encoding when it did not, or when the key's
+ * encoding has no field to carry the type. A release is dropped unless the
+ * protocol can express it, so a release always means "the program asked for
+ * event types and this key has an escape-code form". */
 void cfr_send_key_event(CfrTerm *vt, CfrKey key, CfrMods mods,
                         CfrKeyEvent event);
 void cfr_send_text_event(CfrTerm *vt, const char *utf8, size_t len,
                          CfrMods mods, CfrKeyEvent event);
+
+/* A printable key, identified by its unshifted Unicode codepoint and the
+ * shifted codepoint of the same physical key (`shifted` may be 0 when the
+ * layout has none). This is the key-event form of a text key: with Ctrl or
+ * Alt held, or under `Report all keys as escape codes`, the key is encoded
+ * as an escape code with its modifiers; `shifted` is only used by the
+ * legacy encoding, which folds Shift into the key for the Shift and
+ * Shift+Alt forms. Without modifiers and without `Report all keys as escape
+ * codes` nothing is emitted — the host sends the text instead. */
+void cfr_send_key_code(CfrTerm *vt, uint32_t key_code, uint32_t shifted,
+                       CfrMods mods);
+void cfr_send_key_code_event(CfrTerm *vt, uint32_t key_code, uint32_t shifted,
+                             CfrMods mods, CfrKeyEvent event);
 void cfr_send_mouse(CfrTerm *vt, int row, int col, CfrMouseButton b,
                     bool pressed, CfrMods mods);
 
@@ -578,9 +621,11 @@ void cfr_reset(CfrTerm *vt);
  * way. */
 uint32_t cfr_get_kitty_kb_flags(const CfrTerm *vt);
 
-/* Pop `levels` entries from the kitty keyboard protocol stack. A
- * `levels` of 0 or less pops the whole stack. Popping the last entry
- * resets the flags to zero, per the kitty keyboard protocol spec. */
+/* Pop `levels` entries from the kitty keyboard protocol stack of the
+ * visible screen. A `levels` of 0 or less pops the whole stack. Popping
+ * the last entry resets the flags to zero, per the kitty keyboard
+ * protocol spec. The main and alternate screens keep independent stacks;
+ * this acts on the one for the screen that is active now. */
 void cfr_kitty_kb_pop(CfrTerm *vt, int levels);
 
 /* The whole kitty keyboard protocol stack state, for diagnostics: the
