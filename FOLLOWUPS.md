@@ -7,43 +7,45 @@ script engine, the image store); this file tracks what is still open.
 
 ## Open
 
-### Kitty keyboard protocol — remaining flags
+### Kitty keyboard protocol — remaining gaps
 
-Implemented: **flag 0x1** (Disambiguate escape codes), **flag 0x2**
-(Report event types) and **flag 0x8** (Report all keys as escape codes).
-Push/pop/set/query of the flag stack is wired in `csi.c` (one stack per
-screen, oldest entry evicted when full) and every encoder in `keys.c`
-honours the active flags through a single legacy/CSI-u decision.
-`cfr_send_key_event()` carries the event type, `cfr_send_key_code_event()`
-carries a printable key's unshifted and shifted codepoints, and a repeat
-without 0x2 stays the legacy press. Coverage in `tests/test_cfr_keys.c`.
+All five progressive enhancements are implemented in `keys.c`: 0x1
+(Disambiguate), 0x2 (Report event types), 0x4 (Report alternate keys —
+the shifted sub-field), 0x8 (Report all keys as escape codes) and 0x10
+(Report associated text). Push/pop/set/query of the flag stack is wired
+in `csi.c` (one stack per screen, oldest entry evicted when full).
+`cfr_send_key_code_event()` carries a printable key's unshifted and
+shifted codepoints; the shifted form folds Shift into the legacy byte,
+rides as the CSI-u alternate under 0x4 and becomes the associated text
+under 0x10. The encoding decisions mirror kitty's reference encoder
+(`kitty/key_encoding.c`): Disambiguate pulls only the ambiguous Ctrl/Alt
+combinations into CSI-u, Report event types moves the modified C0 keys
+and the SS3 arrows/F1-F4 to CSI, and a printable key with nothing but
+Shift/locks is text on press/repeat but a CSI-u key on release. Coverage
+in `tests/test_cfr_keys.c`.
 
-The remaining two flags are accepted-and-stored on the stack but have
-no behavioural effect:
+Two pieces need data the host does not yet supply:
 
-- **0x4 — Report alternate keys**. Sends both the keysym and the
-  shifted/base alternate (`CSI <code>:<alt>:<base>;<mods>u`). Requires
-  the platform to surface the unmodified-layout keysym alongside the
-  shifted one — SDL3 exposes both via `SDL_Keycode` + `SDL_Scancode` →
-  `SDL_GetKeyFromScancode(.., 0)`, so feasible.
+- **Base-layout alternate key** (the third sub-field of the key
+  parameter, `CSI <code>:<shifted>:<base>;<mods>u`). The shifted
+  alternate is reported; the base-layout key is the physical PC-101
+  keysym, which matters only on non-US layouts. SDL scancodes are
+  positional, so portty could map them to a US keysym and pass a third
+  codepoint through a widened `cfr_send_key_code_event()`.
 
-  **Benefit:** Allows applications to know what key was physically
-  pressed regardless of modifier state or keyboard layout. Essential for
-  keybinding systems that want "physical Q" rather than "logical A on
-  AZERTY".
+  **Benefit:** lets a keybinding system match "physical Q" rather than
+  "logical A on AZERTY".
 
-- **0x10 — Report associated text**. Appends UTF-8 text after the
-  keysym: `CSI <code>;<mods>;<text-codepoints>u`. Needs the platform
-  to pair the key event with its text-input result; today these
-  arrive through separate SDL events.
+- **IME / composed text under Report all keys** (`CSI 0;;<codepoints>u`,
+  the pure-text form). `cfr_send_text_event()` still emits raw UTF-8;
+  under 0x8 the protocol wants a key-0 CSI-u text event instead, and the
+  host must pair its text-input result with the key event (today they
+  arrive as separate SDL events, and portty drops the text under 0x8).
+  Layout text is covered by the shifted-codepoint path above; dead keys
+  and CJK input methods are not.
 
-  **Benefit:** Enables IME-aware applications to receive both the
-  physical key and the composed text in a single event. Critical for
-  CJK input methods, dead keys, and complex scripts.
-
-None of these are needed by the common TUIs. Implement
-when a concrete consumer asks for them or when building a full-featured
-terminal emulator frontend.
+  **Benefit:** IME-aware applications receive composed text under the
+  full protocol.
 
 ### OSC 5 / OSC 105 special colors
 

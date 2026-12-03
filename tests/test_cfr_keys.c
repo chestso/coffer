@@ -907,7 +907,7 @@ static void test_event_repeat_legacy_special_keys(void)
 
     clear_output();
     cfr_send_key_event(vt, CFR_KEY_TAB, CFR_MOD_SHIFT, CFR_KEY_REPEAT);
-    ASSERT_STR_EQ(g_output_buf, "\x1b[Z");
+    ASSERT_STR_EQ(g_output_buf, "\x1b[9;2:2u");
 
     clear_output();
     cfr_send_key_event(vt, CFR_KEY_BACKSPACE, CFR_MOD_NONE, CFR_KEY_REPEAT);
@@ -915,20 +915,21 @@ static void test_event_repeat_legacy_special_keys(void)
 
     clear_output();
     cfr_send_key_event(vt, CFR_KEY_ESCAPE, CFR_MOD_NONE, CFR_KEY_REPEAT);
-    ASSERT_STR_EQ(g_output_buf, "\x1b[27;1:2u");
+    ASSERT_STR_EQ(g_output_buf, "\x1b");
     cfr_free(vt);
 }
 
-/* A control byte has no event sub-field: Ctrl+W held repeats as the control
- * byte it always was, so word-erase keeps working. */
-static void test_event_repeat_control_byte_is_a_press(void)
+/* Report event types pulls a modified control key into CSI-u so the
+ * repeat carries its type: Ctrl+W held is `CSI 119;5:2u`, not the bare
+ * 0x17 byte (which cannot tag a repeat). The bare C0 keys keep their
+ * bytes — see test_event_repeat_legacy_special_keys. */
+static void test_event_repeat_control_byte_is_csi_u(void)
 {
     CfrTerm *vt = make_term();
     feed(vt, "\x1b[>2u");
     clear_output();
     cfr_send_text_event(vt, "w", 1, CFR_MOD_CTRL, CFR_KEY_REPEAT);
-    ASSERT_EQ(g_output_len, (size_t)1);
-    ASSERT_EQ((unsigned char)g_output_buf[0], 0x17u);
+    ASSERT_STR_EQ(g_output_buf, "\x1b[119;5:2u");
     cfr_free(vt);
 }
 
@@ -1009,9 +1010,10 @@ static void test_event_tilde_key(void)
     cfr_free(vt);
 }
 
-/* F1-F4: a bare press keeps the SS3 form, an event uses the CSI form.
- * F3 has no `CSI 1;mods R` form — `CSI R` clashes with the cursor
- * position report — so it is encoded as `CSI 13;mods ~`. */
+/* Under Report event types even a bare F1-F4 press uses the CSI form:
+ * the SS3 spelling cannot carry a repeat/release tag, so the protocol
+ * drops it once events are requested. F3 has no `CSI 1;mods R` form —
+ * `CSI R` clashes with the cursor position report — so it is `CSI 13~`. */
 static void test_event_ss3_key_keeps_its_letter(void)
 {
     CfrTerm *vt = make_term();
@@ -1019,7 +1021,7 @@ static void test_event_ss3_key_keeps_its_letter(void)
 
     clear_output();
     cfr_send_key_event(vt, CFR_KEY_F2, CFR_MOD_NONE, CFR_KEY_PRESS);
-    ASSERT_STR_EQ(g_output_buf, "\x1bOQ");
+    ASSERT_STR_EQ(g_output_buf, "\x1b[Q");
 
     clear_output();
     cfr_send_key_event(vt, CFR_KEY_F2, CFR_MOD_NONE, CFR_KEY_RELEASE);
@@ -1067,9 +1069,9 @@ static void test_event_text_has_no_release(void)
     cfr_free(vt);
 }
 
-/* A control byte has no event type either: Ctrl+C is 0x03 on press and
- * nothing at all on release. */
-static void test_event_control_byte_has_no_release(void)
+/* Ctrl+C is the 0x03 byte on press, but its release is a CSI-u key so
+ * the event type has somewhere to live: `CSI 99;5:3u`. */
+static void test_event_control_byte_release_is_csi_u(void)
 {
     CfrTerm *vt = make_term();
     feed(vt, "\x1b[>2u");
@@ -1080,7 +1082,7 @@ static void test_event_control_byte_has_no_release(void)
 
     clear_output();
     cfr_send_text_event(vt, "c", 1, CFR_MOD_CTRL, CFR_KEY_RELEASE);
-    ASSERT_EQ(g_output_len, 0);
+    ASSERT_STR_EQ(g_output_buf, "\x1b[99;5:3u");
     cfr_free(vt);
 }
 
@@ -1144,8 +1146,8 @@ static void test_event_modify_other_keys_has_no_release(void)
     cfr_free(vt);
 }
 
-/* DECCKM changes the bare form only; an event always needs the explicit
- * CSI 1 ; 1 : type form. */
+/* DECCKM's SS3 spelling is a legacy form: Report event types drops it
+ * for the CSI form even on a bare press, and a release tags its type. */
 static void test_event_ignores_decckm(void)
 {
     CfrTerm *vt = make_term();
@@ -1153,7 +1155,7 @@ static void test_event_ignores_decckm(void)
     feed(vt, "\x1b[>2u");
     clear_output();
     cfr_send_key_event(vt, CFR_KEY_LEFT, CFR_MOD_NONE, CFR_KEY_PRESS);
-    ASSERT_STR_EQ(g_output_buf, "\x1bOD");
+    ASSERT_STR_EQ(g_output_buf, "\x1b[D");
 
     clear_output();
     cfr_send_key_event(vt, CFR_KEY_LEFT, CFR_MOD_NONE, CFR_KEY_RELEASE);
@@ -1449,6 +1451,274 @@ static void test_keypad_keys(void)
     cfr_free(vt);
 }
 
+/* Report associated text (0x10) appends the character the key would
+ * insert as a third parameter: Shift+1 is `CSI 49;2;33u`, so an
+ * application reading the text field inserts `!`, not the base key `1`.
+ * An unmodified key carries its own codepoint as the text. */
+static void test_report_text_shifted_key(void)
+{
+    CfrTerm *vt = make_term();
+    feed(vt, "\x1b[>25u"); /* disambig + report-all + report-text */
+
+    clear_output();
+    cfr_send_key_code_event(vt, '1', '!', CFR_MOD_SHIFT, CFR_KEY_PRESS);
+    ASSERT_STR_EQ(g_output_buf, "\x1b[49;2;33u");
+
+    clear_output();
+    cfr_send_key_code_event(vt, 'a', 'A', CFR_MOD_SHIFT, CFR_KEY_PRESS);
+    ASSERT_STR_EQ(g_output_buf, "\x1b[97;2;65u");
+
+    clear_output();
+    cfr_send_key_code_event(vt, 'a', 'A', CFR_MOD_NONE, CFR_KEY_PRESS);
+    ASSERT_STR_EQ(g_output_buf, "\x1b[97;;97u");
+
+    clear_output();
+    cfr_send_key_code_event(vt, '1', '!', CFR_MOD_NONE, CFR_KEY_PRESS);
+    ASSERT_STR_EQ(g_output_buf, "\x1b[49;;49u");
+
+    clear_output();
+    cfr_send_key_code_event(vt, ' ', ' ', CFR_MOD_NONE, CFR_KEY_PRESS);
+    ASSERT_STR_EQ(g_output_buf, "\x1b[32;;32u");
+
+    /* A non-ASCII key reports its own codepoints the same way. */
+    clear_output();
+    cfr_send_key_code_event(vt, 0x00e9, 0x00c9, CFR_MOD_NONE, CFR_KEY_PRESS);
+    ASSERT_STR_EQ(g_output_buf, "\x1b[233;;233u");
+
+    clear_output();
+    cfr_send_key_code_event(vt, 0x00e9, 0x00c9, CFR_MOD_SHIFT, CFR_KEY_PRESS);
+    ASSERT_STR_EQ(g_output_buf, "\x1b[233;2;201u");
+    cfr_free(vt);
+}
+
+/* The text rides press and repeat only, and never appears when a
+ * modifier consumes the key: a release has no text, and Ctrl/Alt/Super
+ * produce control bytes or nothing, not characters. Enter, Tab and
+ * Backspace would only carry control codes, so they stay textless. */
+static void test_report_text_events_and_modifiers(void)
+{
+    CfrTerm *vt = make_term();
+    feed(vt, "\x1b[>27u"); /* 25 + report event types */
+
+    clear_output();
+    cfr_send_key_code_event(vt, 'a', 'A', CFR_MOD_SHIFT, CFR_KEY_REPEAT);
+    ASSERT_STR_EQ(g_output_buf, "\x1b[97;2:2;65u");
+
+    clear_output();
+    cfr_send_key_code_event(vt, 'a', 'A', CFR_MOD_SHIFT, CFR_KEY_RELEASE);
+    ASSERT_STR_EQ(g_output_buf, "\x1b[97;2:3u");
+
+    clear_output();
+    cfr_send_key_code_event(vt, 'a', 'A', CFR_MOD_CTRL, CFR_KEY_PRESS);
+    ASSERT_STR_EQ(g_output_buf, "\x1b[97;5u");
+
+    clear_output();
+    cfr_send_key_code_event(vt, 'a', 'A', CFR_MOD_CTRL | CFR_MOD_SHIFT,
+                            CFR_KEY_PRESS);
+    ASSERT_STR_EQ(g_output_buf, "\x1b[97;6u");
+
+    clear_output();
+    cfr_send_key_code_event(vt, 'a', 'A', CFR_MOD_ALT, CFR_KEY_PRESS);
+    ASSERT_STR_EQ(g_output_buf, "\x1b[97;3u");
+
+    clear_output();
+    cfr_send_key_code_event(vt, 'a', 'A', CFR_MOD_SUPER, CFR_KEY_PRESS);
+    ASSERT_STR_EQ(g_output_buf, "\x1b[97;9u");
+
+    feed(vt, "\x1b[<u");
+    feed(vt, "\x1b[>25u");
+
+    clear_output();
+    cfr_send_key(vt, CFR_KEY_ENTER, CFR_MOD_NONE);
+    ASSERT_STR_EQ(g_output_buf, "\x1b[13u");
+
+    clear_output();
+    cfr_send_key(vt, CFR_KEY_TAB, CFR_MOD_NONE);
+    ASSERT_STR_EQ(g_output_buf, "\x1b[9u");
+
+    clear_output();
+    cfr_send_key(vt, CFR_KEY_BACKSPACE, CFR_MOD_NONE);
+    ASSERT_STR_EQ(g_output_buf, "\x1b[127u");
+    cfr_free(vt);
+}
+
+/* Report associated text is an enhancement to Report all keys and is
+ * undefined without it: the text flag alone changes nothing. */
+static void test_report_text_needs_report_all(void)
+{
+    CfrTerm *vt = make_term();
+    feed(vt, "\x1b[>17u"); /* disambig + report-text, no report-all */
+
+    clear_output();
+    cfr_send_key_code_event(vt, 'a', 'A', CFR_MOD_CTRL | CFR_MOD_SHIFT,
+                            CFR_KEY_PRESS);
+    ASSERT_STR_EQ(g_output_buf, "\x1b[97;6u");
+
+    clear_output();
+    cfr_send_key_code_event(vt, 'a', 'A', CFR_MOD_NONE, CFR_KEY_PRESS);
+    ASSERT_EQ(g_output_len, (size_t)0);
+    cfr_free(vt);
+}
+
+/* Report alternate keys (0x4) adds the shifted form as a sub-field of
+ * the key parameter, but only while Shift is in the modifiers and the
+ * shifted form differs from the key. It enhances the escape-code form
+ * only: a legacy text key keeps its byte. */
+static void test_report_alternates_shifted_key(void)
+{
+    CfrTerm *vt = make_term();
+    feed(vt, "\x1b[>5u"); /* disambig + alternates */
+
+    clear_output();
+    cfr_send_key_code_event(vt, 'a', 'A', CFR_MOD_CTRL | CFR_MOD_SHIFT,
+                            CFR_KEY_PRESS);
+    ASSERT_STR_EQ(g_output_buf, "\x1b[97:65;6u");
+
+    clear_output();
+    cfr_send_key_code_event(vt, 'a', 'A', CFR_MOD_SHIFT, CFR_KEY_PRESS);
+    ASSERT_STR_EQ(g_output_buf, "A");
+
+    feed(vt, "\x1b[<u");
+    feed(vt, "\x1b[>12u"); /* report-all + alternates */
+
+    clear_output();
+    cfr_send_key_code_event(vt, 'a', 'A', CFR_MOD_SHIFT, CFR_KEY_PRESS);
+    ASSERT_STR_EQ(g_output_buf, "\x1b[97:65;2u");
+
+    clear_output();
+    cfr_send_key_code_event(vt, '1', '!', CFR_MOD_SHIFT, CFR_KEY_PRESS);
+    ASSERT_STR_EQ(g_output_buf, "\x1b[49:33;2u");
+
+    /* No Shift, no alternate — even when the host knows the shifted
+     * form; and no redundant sub-field when the forms are equal. */
+    clear_output();
+    cfr_send_key_code_event(vt, 'a', 'A', CFR_MOD_NONE, CFR_KEY_PRESS);
+    ASSERT_STR_EQ(g_output_buf, "\x1b[97u");
+
+    clear_output();
+    cfr_send_key_code_event(vt, 'a', 'A', CFR_MOD_CTRL, CFR_KEY_PRESS);
+    ASSERT_STR_EQ(g_output_buf, "\x1b[97;5u");
+
+    clear_output();
+    cfr_send_key_code_event(vt, '1', '1', CFR_MOD_SHIFT, CFR_KEY_PRESS);
+    ASSERT_STR_EQ(g_output_buf, "\x1b[49;2u");
+
+    /* Both enhancements together: the alternate and the text. */
+    feed(vt, "\x1b[<u");
+    feed(vt, "\x1b[>29u"); /* 25 + alternates */
+
+    clear_output();
+    cfr_send_key_code_event(vt, '1', '!', CFR_MOD_SHIFT, CFR_KEY_PRESS);
+    ASSERT_STR_EQ(g_output_buf, "\x1b[49:33;2;33u");
+    cfr_free(vt);
+}
+
+/* Disambiguate only pulls the ambiguous Ctrl/Alt combinations into
+ * CSI-u: a Shift-only text key still produces its character, exactly as
+ * the legacy encoding and kitty's text path do. */
+static void test_disambiguate_shift_text_stays_text(void)
+{
+    CfrTerm *vt = make_term();
+    feed(vt, "\x1b[>1u");
+
+    clear_output();
+    cfr_send_key_code_event(vt, 'a', 'A', CFR_MOD_SHIFT, CFR_KEY_PRESS);
+    ASSERT_STR_EQ(g_output_buf, "A");
+
+    clear_output();
+    cfr_send_key_code_event(vt, '1', '!', CFR_MOD_SHIFT, CFR_KEY_PRESS);
+    ASSERT_STR_EQ(g_output_buf, "!");
+
+    clear_output();
+    cfr_send_key_code_event(vt, 'a', 'A', CFR_MOD_CTRL | CFR_MOD_SHIFT,
+                            CFR_KEY_PRESS);
+    ASSERT_STR_EQ(g_output_buf, "\x1b[97;6u");
+
+    clear_output();
+    cfr_send_key_code_event(vt, 'a', 'A', CFR_MOD_ALT | CFR_MOD_SHIFT,
+                            CFR_KEY_PRESS);
+    ASSERT_STR_EQ(g_output_buf, "\x1b[97;4u");
+    cfr_free(vt);
+}
+
+/* A printable key with no effective modifier is text on press/repeat
+ * (the host sends the character, locks included) but a CSI-u key on
+ * release, where there is no text and the event type needs a home. */
+static void test_printable_release_under_event_types(void)
+{
+    CfrTerm *vt = make_term();
+    feed(vt, "\x1b[>3u"); /* disambig + event types */
+
+    clear_output();
+    cfr_send_key_code_event(vt, 'a', 'A', CFR_MOD_NONE, CFR_KEY_PRESS);
+    ASSERT_EQ(g_output_len, (size_t)0);
+
+    clear_output();
+    cfr_send_key_code_event(vt, 'a', 'A', CFR_MOD_NONE, CFR_KEY_RELEASE);
+    ASSERT_STR_EQ(g_output_buf, "\x1b[97;1:3u");
+
+    clear_output();
+    cfr_send_key_code_event(vt, 'a', 'A', CFR_MOD_SHIFT, CFR_KEY_RELEASE);
+    ASSERT_STR_EQ(g_output_buf, "\x1b[97;2:3u");
+
+    /* Caps Lock alone is text on press; the release keeps the lock bit. */
+    clear_output();
+    cfr_send_key_code_event(vt, 'a', 'A', CFR_MOD_CAPS_LOCK, CFR_KEY_PRESS);
+    ASSERT_EQ(g_output_len, (size_t)0);
+
+    clear_output();
+    cfr_send_key_code_event(vt, 'a', 'A', CFR_MOD_CAPS_LOCK, CFR_KEY_RELEASE);
+    ASSERT_STR_EQ(g_output_buf, "\x1b[97;65:3u");
+    cfr_free(vt);
+}
+
+/* The keypad's legacy equivalents apply to every event type: a release
+ * of KP_5 is the printable key's CSI-u form, while KP_ENTER keeps the
+ * C0 rule (no release without Report all keys). */
+static void test_keypad_events_under_event_types(void)
+{
+    CfrTerm *vt = make_term();
+    feed(vt, "\x1b[>2u");
+
+    clear_output();
+    cfr_send_key_event(vt, CFR_KEY_KP_5, CFR_MOD_NONE, CFR_KEY_RELEASE);
+    ASSERT_STR_EQ(g_output_buf, "\x1b[53;1:3u");
+
+    clear_output();
+    cfr_send_key_event(vt, CFR_KEY_KP_ENTER, CFR_MOD_NONE, CFR_KEY_RELEASE);
+    ASSERT_EQ(g_output_len, (size_t)0);
+
+    clear_output();
+    cfr_send_key_event(vt, CFR_KEY_KP_ENTER, CFR_MOD_NONE, CFR_KEY_REPEAT);
+    ASSERT_STR_EQ(g_output_buf, "\r");
+    cfr_free(vt);
+}
+
+/* Report event types pulls the modified C0 keys into CSI-u so the type
+ * can ride along; only their unmodified bytes survive. */
+static void test_modified_c0_under_event_types(void)
+{
+    CfrTerm *vt = make_term();
+    feed(vt, "\x1b[>2u");
+
+    clear_output();
+    cfr_send_key(vt, CFR_KEY_ENTER, CFR_MOD_CTRL);
+    ASSERT_STR_EQ(g_output_buf, "\x1b[13;5u");
+
+    clear_output();
+    cfr_send_key(vt, CFR_KEY_BACKSPACE, CFR_MOD_ALT);
+    ASSERT_STR_EQ(g_output_buf, "\x1b[127;3u");
+
+    clear_output();
+    cfr_send_key(vt, CFR_KEY_TAB, CFR_MOD_SHIFT);
+    ASSERT_STR_EQ(g_output_buf, "\x1b[9;2u");
+
+    clear_output();
+    cfr_send_key(vt, CFR_KEY_ENTER, CFR_MOD_NONE);
+    ASSERT_STR_EQ(g_output_buf, "\r");
+    cfr_free(vt);
+}
+
 /* ------------------------------------------------------------------ */
 /* Stack lifetime                                                      */
 /* ------------------------------------------------------------------ */
@@ -1565,7 +1835,7 @@ int main(int argc, char **argv)
     RUN_TEST(test_event_repeat_without_the_flag_is_a_press);
     RUN_TEST(test_event_repeat_follows_decckm);
     RUN_TEST(test_event_repeat_legacy_special_keys);
-    RUN_TEST(test_event_repeat_control_byte_is_a_press);
+    RUN_TEST(test_event_repeat_control_byte_is_csi_u);
     RUN_TEST(test_event_repeat_text_is_a_press);
     RUN_TEST(test_event_repeat_modify_other_keys);
     RUN_TEST(test_event_press_is_unchanged);
@@ -1574,7 +1844,7 @@ int main(int argc, char **argv)
     RUN_TEST(test_event_ss3_key_keeps_its_letter);
     RUN_TEST(test_event_csi_u_key);
     RUN_TEST(test_event_text_has_no_release);
-    RUN_TEST(test_event_control_byte_has_no_release);
+    RUN_TEST(test_event_control_byte_release_is_csi_u);
     RUN_TEST(test_event_enter_tab_backspace_have_no_release);
     RUN_TEST(test_event_enter_with_report_all);
     RUN_TEST(test_event_after_pop);
@@ -1589,6 +1859,14 @@ int main(int argc, char **argv)
     RUN_TEST(test_report_all_text_key);
     RUN_TEST(test_report_all_modifier_keys);
     RUN_TEST(test_keypad_keys);
+    RUN_TEST(test_report_text_shifted_key);
+    RUN_TEST(test_report_text_events_and_modifiers);
+    RUN_TEST(test_report_text_needs_report_all);
+    RUN_TEST(test_report_alternates_shifted_key);
+    RUN_TEST(test_disambiguate_shift_text_stays_text);
+    RUN_TEST(test_printable_release_under_event_types);
+    RUN_TEST(test_keypad_events_under_event_types);
+    RUN_TEST(test_modified_c0_under_event_types);
     RUN_TEST(test_kitty_stack_per_screen);
     RUN_TEST(test_kitty_stack_evicts_oldest);
     RUN_TEST(test_reset_input_state_clears_both_screens);

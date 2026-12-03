@@ -14,8 +14,13 @@
  *   - Report event types (0b10) tags repeats `:2` and releases `:3` in the
  *     modifiers field; without it a repeat is a press and a release is
  *     dropped.
+ *   - Report alternate keys (0b100) adds the shifted form as a sub-field
+ *     of the key parameter while Shift is held.
  *   - Report all keys as escape codes (0b1000) turns text keys and
  *     modifier keys into CSI-u key events.
+ *   - Report associated text (0b10000), an enhancement to Report all
+ *     keys, appends the character the key would insert as a third
+ *     parameter of the CSI-u form.
  *
  * Mouse encoding emits SGR (1006) form when that mode is active,
  * X10/normal (1000) otherwise. Wheel events use button codes 64/65
@@ -41,9 +46,11 @@ static void emit_str(CfrTerm *vt, const char *s)
 }
 
 /* Kitty keyboard protocol flag bits we honour. */
-#define KITTY_FLAG_DISAMBIGUATE 0x1u
-#define KITTY_FLAG_REPORT_TYPES 0x2u
-#define KITTY_FLAG_REPORT_ALL   0x8u
+#define KITTY_FLAG_DISAMBIGUATE      0x1u
+#define KITTY_FLAG_REPORT_TYPES      0x2u
+#define KITTY_FLAG_REPORT_ALTERNATES 0x4u
+#define KITTY_FLAG_REPORT_ALL        0x8u
+#define KITTY_FLAG_REPORT_TEXT       0x10u
 
 /* The modifier bits of the kitty protocol's modifiers field. */
 #define KITTY_MOD_SHIFT     1u
@@ -167,28 +174,46 @@ int cfr_get_kitty_kb_state(const CfrTerm *vt, uint32_t *flags, int *depth)
     return 1;
 }
 
-/* Emit `CSI <key> ; <mods>[:<event>] <trailer>`. The key number is omitted
- * when it is the protocol's default 1 and no parameter carries the event;
- * the modifier value is omitted when it is the default 1 and the event is a
- * press. A key number of 1 is written when either parameter follows, since
- * the parameters are positional. */
+/* Emit `CSI <key>[:<shifted>] ; <mods>[:<event>] [;<text>] <trailer>`.
+ * The key number is omitted when it is the protocol's default 1 and no
+ * parameter follows; the modifier value is omitted when it is the
+ * default 1 and the event is a press. A key number of 1 is written when
+ * either parameter follows, since the parameters are positional — and
+ * the text parameter keeps an empty modifiers field in front of it for
+ * the same reason. `shifted` and `text` are 0 when absent. */
+static void emit_csi_key_full(CfrTerm *vt, uint32_t key, char trailer,
+                              unsigned mods, CfrKeyEvent action,
+                              uint32_t shifted, uint32_t text)
+{
+    bool mods_field = mods != 0 || action != CFR_KEY_PRESS;
+    bool second = mods_field || text != 0;
+    char buf[64];
+    int n = 0;
+    n += snprintf(buf + n, sizeof(buf) - (size_t)n, "\x1b[");
+    if (key != 1 || shifted || second)
+        n += snprintf(buf + n, sizeof(buf) - (size_t)n, "%u", key);
+    if (shifted)
+        n += snprintf(buf + n, sizeof(buf) - (size_t)n, ":%u", shifted);
+    if (second) {
+        if (mods_field) {
+            n += snprintf(buf + n, sizeof(buf) - (size_t)n, ";%u", mods + 1);
+            if (action != CFR_KEY_PRESS)
+                n += snprintf(buf + n, sizeof(buf) - (size_t)n, ":%d",
+                              (int)action);
+        } else {
+            n += snprintf(buf + n, sizeof(buf) - (size_t)n, ";");
+        }
+    }
+    if (text)
+        n += snprintf(buf + n, sizeof(buf) - (size_t)n, ";%u", text);
+    snprintf(buf + n, sizeof(buf) - (size_t)n, "%c", trailer);
+    emit_str(vt, buf);
+}
+
 static void emit_csi_key(CfrTerm *vt, uint32_t key, char trailer, unsigned mods,
                          CfrKeyEvent action)
 {
-    bool second = mods != 0 || action != CFR_KEY_PRESS;
-    char buf[48];
-    int n = 0;
-    n += snprintf(buf + n, sizeof(buf) - (size_t)n, "\x1b[");
-    if (key != 1 || second)
-        n += snprintf(buf + n, sizeof(buf) - (size_t)n, "%u", key);
-    if (second) {
-        n += snprintf(buf + n, sizeof(buf) - (size_t)n, ";%u", mods + 1);
-        if (action != CFR_KEY_PRESS)
-            n += snprintf(buf + n, sizeof(buf) - (size_t)n, ":%d",
-                          (int)action);
-    }
-    snprintf(buf + n, sizeof(buf) - (size_t)n, "%c", trailer);
-    emit_str(vt, buf);
+    emit_csi_key_full(vt, key, trailer, mods, action, 0, 0);
 }
 
 /* Emit the xterm modifyOtherKeys tilde form `CSI 27 ; <mod> ; <code> ~`
@@ -391,14 +416,23 @@ static void encode_function_key(CfrTerm *vt, CfrKey key, CfrMods cmods,
     unsigned mods = kitty_mods(vt, cmods);
     bool report_all = kitty_active(vt, KITTY_FLAG_REPORT_ALL);
     bool disambiguate = kitty_active(vt, KITTY_FLAG_DISAMBIGUATE);
-    bool legacy = !report_all && !disambiguate;
+    bool report_types = kitty_active(vt, KITTY_FLAG_REPORT_TYPES);
+    /* The legacy functional encodings — SS3 arrows and F1-F4, the
+     * modified C0 bytes — only apply when no enhancement that needs the
+     * CSI form is on: Report event types tags repeats and releases,
+     * which the legacy bytes cannot carry. */
+    bool legacy = !report_all && !disambiguate && !report_types;
+    /* modifyOtherKeys and the keypad's legacy equivalents are their own
+     * protocol decisions: they survive Report event types (which has no
+     * encoding for them) but yield to Disambiguate and Report all. */
+    bool mok_legacy = !report_all && !disambiguate;
 
     if (key == CFR_KEY_NONE)
         return;
 
     /* xterm modifyOtherKeys: a different protocol with no event types.
      * Kitty wins when one of its own encodings is in effect. */
-    if (legacy && vt->modify_other_keys && (mods & ~KITTY_MOD_LOCKS)) {
+    if (mok_legacy && vt->modify_other_keys && (mods & ~KITTY_MOD_LOCKS)) {
         switch (key) {
         case CFR_KEY_ENTER:
             emit_modify_other(vt, 13, mods, action);
@@ -417,10 +451,10 @@ static void encode_function_key(CfrTerm *vt, CfrKey key, CfrMods cmods,
         }
     }
 
-    /* Keypad keys are their normal equivalents in the legacy encoding.
-     * A repeat/release needs the functional number to carry its type, so
-     * the conversion only happens for presses. */
-    if (legacy && action == CFR_KEY_PRESS) {
+    /* Keypad keys are their normal equivalents in the legacy encoding,
+     * for every event type: the printable path carries the repeat and
+     * release tags. */
+    if (mok_legacy) {
         uint32_t printable = kp_to_printable(key);
         if (printable) {
             encode_key_code_event(vt, printable, 0, cmods, action);
@@ -434,9 +468,26 @@ static void encode_function_key(CfrTerm *vt, CfrKey key, CfrMods cmods,
     }
 
     bool c0 = legacy_c0_key(key);
-    bool legacy_ok = legacy && (action == CFR_KEY_PRESS || c0);
 
-    if (legacy_ok) {
+    /* The C0 keys keep their legacy bytes whenever nothing but a lock
+     * modifier is set and Report all keys is off — under Disambiguate
+     * and Report event types alike — so a shell stays typable after a
+     * program dies without popping. No release without Report all. */
+    if (!report_all && c0 && (mods & ~KITTY_MOD_LOCKS) == 0) {
+        if (action == CFR_KEY_RELEASE)
+            return;
+        emit_legacy_c0(vt, key, mods);
+        return;
+    }
+
+    /* Bare Escape keeps its byte unless Disambiguate or Report all keys
+     * pulls it into CSI-u. */
+    if (!report_all && !disambiguate && mods == 0 && key == CFR_KEY_ESCAPE) {
+        emit_byte(vt, 0x1b);
+        return;
+    }
+
+    if (legacy) {
         if (c0) {
             /* No release without `Report all keys as escape codes`. */
             if (action == CFR_KEY_RELEASE)
@@ -476,9 +527,6 @@ static void encode_function_key(CfrTerm *vt, CfrKey key, CfrMods cmods,
             case CFR_KEY_F4:
                 emit_str(vt, "\x1bOS");
                 return;
-            case CFR_KEY_ESCAPE:
-                emit_byte(vt, 0x1b);
-                return;
             default:
                 break;
             }
@@ -486,15 +534,6 @@ static void encode_function_key(CfrTerm *vt, CfrKey key, CfrMods cmods,
             emit_legacy_c0(vt, key, mods);
             return;
         }
-    }
-
-    /* Under Disambiguate the C0 keys keep their legacy bytes when nothing
-     * but a lock modifier is set. */
-    if (!report_all && c0 && (mods & ~KITTY_MOD_LOCKS) == 0) {
-        if (action == CFR_KEY_RELEASE)
-            return;
-        emit_legacy_c0(vt, key, mods);
-        return;
     }
 
     /* Modifier keys are only reported under `Report all keys as escape
@@ -756,15 +795,67 @@ static void encode_key_code_event(CfrTerm *vt, uint32_t key, uint32_t shifted,
     bool disambiguate = kitty_active(vt, KITTY_FLAG_DISAMBIGUATE);
     bool legacy = !report_all && !disambiguate;
 
-    if (mods == 0) {
-        /* Without modifiers the host sends the text; the key event is
-         * only the Report-all form. */
-        if (report_all)
-            emit_csi_key(vt, key, 'u', mods, action);
+    /* Report alternate keys: the shifted form rides in the key
+     * parameter, but only alongside the Shift modifier and only when it
+     * differs from the key — the protocol's rule for the sub-field. */
+    uint32_t alternate = 0;
+    if (kitty_active(vt, KITTY_FLAG_REPORT_ALTERNATES) &&
+        (mods & KITTY_MOD_SHIFT) && shifted && shifted != key)
+        alternate = shifted;
+
+    /* Report associated text: the character the key would insert — the
+     * shifted form under Shift, the key itself otherwise. It enhances
+     * Report all keys only, never rides a release, and stays away when
+     * Ctrl/Alt/Super/Hyper/Meta consume the key or the character is a
+     * control code (the protocol forbids those in the text field). */
+    uint32_t text = 0;
+    if (report_all && kitty_active(vt, KITTY_FLAG_REPORT_TEXT) &&
+        action != CFR_KEY_RELEASE &&
+        !(mods & (KITTY_MOD_CTRL | KITTY_MOD_ALT | KITTY_MOD_SUPER |
+                  KITTY_MOD_HYPER | KITTY_MOD_META))) {
+        uint32_t t = (mods & KITTY_MOD_SHIFT) ? shifted : key;
+        if (!t)
+            t = key;
+        if (t >= 0x20 && t != 0x7f && !(t >= 0x80 && t <= 0x9f))
+            text = t;
+    }
+
+    /* A press or repeat with nothing but Shift and/or the lock modifiers
+     * produces text: the character is the key's to send (Shift folds
+     * into it, the locks into what the layout produced), so there is no
+     * key event without Report all keys — Disambiguate only pulls the
+     * ambiguous Ctrl/Alt combinations into CSI-u. A release has no text
+     * and keeps its CSI-u form, lock bits included. */
+    if (!report_all && action != CFR_KEY_RELEASE &&
+        (mods & ~(KITTY_MOD_LOCKS | KITTY_MOD_SHIFT)) == 0) {
+        if (mods != 0 && (legacy_ascii(key) || legacy_ascii(shifted))) {
+            uint32_t byte = 0;
+            bool esc_prefix = false;
+            if (legacy_printable(key, shifted, mods & ~KITTY_MOD_LOCKS,
+                                 &byte, &esc_prefix)) {
+                if (esc_prefix)
+                    emit_byte(vt, 0x1b);
+                emit_byte(vt, (uint8_t)byte);
+            }
+        }
         return;
     }
 
-    if (legacy && (legacy_ascii(key) || legacy_ascii(shifted))) {
+    if (mods == 0) {
+        /* An unmodified release: no text to send, so the CSI-u form
+         * carries the event type. Presses and repeats returned above
+         * unless Report all keys asked for the key event. */
+        emit_csi_key_full(vt, key, 'u', mods, action, alternate, text);
+        return;
+    }
+
+    /* The legacy byte forms only apply when nothing forces the CSI-u
+     * form: an event type to tag (Report event types on a repeat or
+     * release), an alternate to carry, or text to embed. */
+    bool simple = !alternate && !text &&
+                  !(kitty_active(vt, KITTY_FLAG_REPORT_TYPES) &&
+                    action != CFR_KEY_PRESS);
+    if (legacy && simple && (legacy_ascii(key) || legacy_ascii(shifted))) {
         uint32_t byte = 0;
         bool esc_prefix = false;
         if (legacy_printable(key, shifted, mods, &byte, &esc_prefix)) {
@@ -781,7 +872,7 @@ static void encode_key_code_event(CfrTerm *vt, uint32_t key, uint32_t shifted,
          * CSI-u form that can carry the event type. */
     }
 
-    emit_csi_key(vt, key, 'u', mods, action);
+    emit_csi_key_full(vt, key, 'u', mods, action, alternate, text);
 }
 
 void cfr_send_key_event(CfrTerm *vt, CfrKey key, CfrMods mods,

@@ -177,21 +177,27 @@ compositing. See the portty README for renderer-side details.
   `damage` carries the grid rect, `image_damage` carries the placement rect.
   A host can thus re-composite an animated image without re-rendering the
   text grid drawn over it.
-- **Kitty keyboard protocol** — the three progressive enhancements are
-  implemented: 0x1 (Disambiguate), 0x2 (Report event types) and 0x8
-  (Report all keys as escape codes). The flag stack supports push, pop,
-  set (`CSI = flags ; mode u`) and query, keeps an independent stack per
+- **Kitty keyboard protocol** — all five progressive enhancements are
+  implemented: 0x1 (Disambiguate), 0x2 (Report event types), 0x4 (Report
+  alternate keys), 0x8 (Report all keys as escape codes) and 0x10
+  (Report associated text). The flag stack supports push, pop, set
+  (`CSI = flags ; mode u`) and query, keeps an independent stack per
   screen, and evicts the oldest entry when a push finds it full.
   `cfr_send_key_event()` carries the event type, so a repeat is `:2` and
   a release `:3` in the modifiers field; without 0x2 a repeat is an
   ordinary press and a release is dropped. `cfr_send_key_code_event()`
-  sends a printable key by its unshifted codepoint (plus the shifted
-  form for the legacy encoding), which is what 0x8 needs to report text
-  keys and the modifier keys as key events. Enter, Tab and Backspace
-  keep their legacy bytes under 0x2 alone, per the specification, so a
-  shell stays typable after a program dies without popping. Flags 0x4
-  (alternate keys) and 0x10 (associated text) are accepted on the stack
-  but remain no-ops.
+  sends a printable key by its unshifted codepoint plus the shifted
+  form: the shifted form folds Shift into the legacy byte, rides as the
+  CSI-u alternate under 0x4, and becomes the associated text under
+  0x10 (`CSI 49;2;33u` for Shift+1). 0x8 reports text keys and the
+  modifier keys as key events. Disambiguate pulls only the ambiguous
+  Ctrl/Alt combinations into CSI-u — a Shift-only text key keeps its
+  character — and Report event types moves the modified C0 keys and the
+  SS3 arrows/F1-F4 to CSI so the type can ride along; bare Enter, Tab
+  and Backspace keep their legacy bytes without 0x8, so a shell stays
+  typable after a program dies without popping. The base-layout
+  alternate (the third key sub-field) needs a physical-layout keysym
+  the host does not yet supply; see FOLLOWUPS.md.
 - **Hyperlinks (OSC 8)** — the host retrieves the URI via
   `cfr_cell_get_hyperlink(vt, row, col, …)` and compares links across
   cells with `cfr_cell_hyperlink_key(vt, row, col)`, a stable 64-bit
@@ -320,7 +326,7 @@ make check TESTS='test_cfr_parser test_cfr_keys test_cfr_sixel test_cfr_osc_1337
 | ---------------------- | -------------------------------------------------------------------------------------------------------------------------- |
 | `test_cfr_parser`      | CSI/OSC/ESC/DCS dispatch, cursor, scroll, charsets, DEC modes, DECSC/DECRC, tabs (TBC), OSC 8 hyperlinks, ambiguous-width  |
 | `test_cfr_palette`     | OSC 4/104 palette overrides, query replies, damage on change, indexed-style repaint                                        |
-| `test_cfr_keys`        | Kitty keyboard protocol (flags 0x1, 0x8), push/pop/set/query                                                               |
+| `test_cfr_keys`        | Kitty keyboard protocol (all five flags), push/pop/set/query, legacy tables                                                |
 | `test_cfr_pty`         | Integration: spawns child on real PTY, pipes output through engine                                                         |
 | `test_cfr_sixel`       | Sixel decode, color registers, RLE, placement, scrolling                                                                   |
 | `test_cfr_lottie`      | Lottie APC command parsing (load/place/play/pause/stop/seek/delete)                                                        |
