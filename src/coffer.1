@@ -1,4 +1,4 @@
-.TH COFFER 1 "2026-11-04" "coffer" "User Commands"
+.TH COFFER 1 "2026-12-04" "coffer" "User Commands"
 .SH NAME
 coffer \- headless PTY inspector for the coffer VT engine
 .SH SYNOPSIS
@@ -175,7 +175,9 @@ falls back to system
 makes a missing bundle a hard error.
 .B system
 forces the fallback.
-Accepted but ignored on POSIX.
+On POSIX the option has no effect, but
+.I MODE
+is still validated, so an unknown one is an error there too.
 .TP
 \fB\-\-conpty\-dir\fR \fIDIR\fR
 Look for
@@ -244,22 +246,24 @@ No child is spawned unless a command follows
 .BR \-\- ;
 if one does, the file is fed first and the child's output follows.
 .PP
-A replay with no child has no PTY side, so the commands that need one
-degrade:
+A replay with no child has no PTY side, so the commands that write to
+one degrade:
 .B send
 and
 .B sendln
-warn and skip (as do
-.B raw
-and
-.BR emit ),
+warn and skip (as does
+.BR raw ),
 .B await\-exit
 and
 .B resize
 fail the run, and
 .B assert\-exit
 fails because no status can be recorded.
-Everything that reads the terminal works against the replayed screen:
+Everything that works on the engine alone still works:
+.B emit
+and
+.B emit\-raw
+feed the parser directly, and
 .BR wait ,
 .BR wait\-for ,
 .BR assert\-contains ,
@@ -269,9 +273,9 @@ Everything that reads the terminal works against the replayed screen:
 .BR dump\-kbd ,
 .B render
 and
-.BR "render cells" ,
-so a capture can be asserted on in CI without re-running the program
-that produced it.
+.BR "render cells"
+read the replayed screen, so a capture can be asserted on in CI without
+re-running the program that produced it.
 .PP
 Because there is nothing to drain, the initial wait is skipped in a
 replay with no child.
@@ -444,7 +448,7 @@ Dump style detail (underline, colors, attributes) for the cells of
 that carry any.
 .TP
 .B cursor
-Dump the cursor state (row, col, visible, blink).
+Dump the cursor state (row, col, visible, blink, shape).
 .TP
 .B dump\-sixel
 Dump live images (id, anchor row/col, pixel size) and their placements.
@@ -488,6 +492,10 @@ and
 get their own
 .B CMD
 lines.
+.B \-\-help\-spec
+itself is handled before option parsing, so it has no
+.B FLAG
+line in that listing.
 A driver that needs a command greps for
 .B CMD<TAB>NAME
 and skips when the installed binary predates it, instead of guessing

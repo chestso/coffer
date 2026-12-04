@@ -96,8 +96,9 @@ bundle when it is installed (or found beside `coffer.exe` / via
 `COFFER_CONPTY_DIR`), and falls back to system `conhost.exe` otherwise.
 `bundled` makes a missing bundle a hard error; `system` forces the
 fallback. The bundle is fetched by `scripts/fetch_conpty.sh` and is
-installed under `$(libexecdir)/coffer`. On POSIX these options are
-accepted but have no effect.
+installed under `$(libexecdir)/coffer`. On POSIX these options have no
+effect, but the `MODE` is still validated, so an unknown one is an
+error there too.
 
 `COFFER_CONPTY_DIR` is read by the Win32 loader rather than by the
 shell, so MSYS2's automatic path conversion does not touch it: give it a
@@ -132,14 +133,15 @@ command follows `--`; if one does, the file is fed first and the child's
 output follows. The replay is byte-exact, so the terminal state it
 produces is the one the capture produced.
 
-A replay with no child has no PTY side, so the PTY commands degrade:
-`send`, `sendln`, `raw` and `emit` warn and skip, `await-exit` and
+A replay with no child has no PTY side, so the commands that write to
+one degrade: `send`, `sendln` and `raw` warn and skip, `await-exit` and
 `resize` fail the run, and `assert-exit` fails because no status can be
-recorded. Everything that reads the terminal works against the replayed
-screen — `wait`, `wait-for`, `assert-contains`, `assert-not-contains`,
-`render`, `render cells`, `render styles`, `cursor`, `dump-sixel` and
-`dump-kbd` — so a capture can be asserted on without re-running the
-program that produced it:
+recorded. Everything that works on the engine alone still works: `emit`
+and `emit-raw` feed the parser directly, and `wait`, `wait-for`,
+`assert-contains`, `assert-not-contains`, `render`, `render cells`,
+`render styles`, `cursor`, `dump-sixel` and `dump-kbd` read the replayed
+screen — so a capture can be asserted on without re-running the program
+that produced it:
 
 ```sh
 # capture once, where the TUI is installed
@@ -223,7 +225,7 @@ layer of surrounding single or double quotes.
 | `render [visible\|scrollback\|all]`    | Dump the grid (default: `visible`; `scrollback` = oldest first, unified rows)    |
 | `render cells ROW [C0 C1]`             | Dump per-cell detail (codepoint, width, attrs, colors, underline, hyperlink)     |
 | `render styles ROW`                    | Dump style detail (underline, colors, attrs) for the cells of ROW that carry any |
-| `cursor`                               | Dump cursor state (row, col, visible, blink)                                     |
+| `cursor`                               | Dump cursor state (row, col, visible, blink, shape)                              |
 | `dump-sixel`                           | Dump live images and placements (id, anchor row/col, pixel size)                 |
 | `dump-kbd`                             | Dump kitty keyboard flags and stack depth (the `kbd:` line)                      |
 | `quit`                                 | End the script run early (success); the final dump still happens                 |
@@ -454,16 +456,25 @@ status 127 inside the PTY.
 
 ## Environment
 
-| Variable       | Meaning                                                          |
-| -------------- | ---------------------------------------------------------------- |
-| `TERM`         | The child sees `xterm-256color`                                  |
-| `COLORTERM`    | The child sees `truecolor`                                       |
-| `TERM_PROGRAM` | The child sees `ghostty`                                         |
-| `SHELL`        | Program started when no command is given (POSIX; else `/bin/sh`) |
+| Variable            | Meaning                                                               |
+| ------------------- | --------------------------------------------------------------------- |
+| `TERM`              | The child sees `xterm-256color`                                       |
+| `COLORTERM`         | The child sees `truecolor`                                            |
+| `TERM_PROGRAM`      | The child sees `ghostty`                                              |
+| `SHELL`             | Program started when no command is given (POSIX; else `/bin/sh`)      |
+| `COFFER_CONPTY`     | Windows backend override (`system` or `bundled`), as `--conpty`       |
+| `COFFER_CONPTY_DIR` | Directory holding `conpty.dll` + `OpenConsole.exe`, as `--conpty-dir` |
 
-The first three can be overridden with `--env`.
+The first three can be overridden with `--env`. The two ConPTY
+variables are read by coffer itself, before any child exists:
+`COFFER_CONPTY` is consulted only under `--conpty auto`, and an explicit
+`--conpty`/`--conpty-dir` wins over both. `--env` only changes what the
+child inherits, and `COFFER_CONPTY_DIR` must be a Windows/mixed path
+there because the Win32 loader reads it (see `--conpty` above).
 
 `coffer --help` shows all options and script commands with descriptions.
+`--help-spec` is handled before option parsing, so the help only points
+at it on its last line and its own output has no `FLAG` line for it;
 `coffer --help-spec` emits the tab-separated listing for downstream
 tooling. `coffer --version` prints the single line `coffer VERSION`.
 
@@ -514,7 +525,8 @@ it calls `ResizePseudoConsole`.
 - A `wait-for` needle is matched against a row's text; a match spanning
   a soft wrap is two rows' text and will not be found (use the shorter
   needle)
-- A feed-only replay has no child, so `send`, `sendln`, `raw` and `emit`
-  warn and skip while `await-exit`, `assert-exit` and `resize` fail;
+- A feed-only replay has no child, so `send`, `sendln` and `raw` warn
+  and skip while `await-exit`, `assert-exit` and `resize` fail (`emit`
+  and `emit-raw` still work, as they feed the parser directly);
   `--output` creates an empty file, since there is no PTY output to
   record
