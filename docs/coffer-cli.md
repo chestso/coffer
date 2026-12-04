@@ -87,6 +87,7 @@ output.
 | `--conpty-dir DIR`     | Directory containing `conpty.dll` + `OpenConsole.exe`           |
 | `--conpty-info`        | Print the selected ConPTY backend/version and exit              |
 | `-v`, `--verbose`      | Log the PTY backend, command line and diagnostics               |
+| `-V`, `--version`      | Print the version (`coffer VERSION`) and exit                   |
 | `-h`, `--help`         | Show help (options and script commands) and exit                |
 | `--help-spec`          | Emit machine-readable flag + command listing and exit           |
 
@@ -464,7 +465,7 @@ The first three can be overridden with `--env`.
 
 `coffer --help` shows all options and script commands with descriptions.
 `coffer --help-spec` emits the tab-separated listing for downstream
-tooling.
+tooling. `coffer --version` prints the single line `coffer VERSION`.
 
 ## Man page
 

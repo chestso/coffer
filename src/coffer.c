@@ -77,6 +77,7 @@ static const FlagDef OPTIONS[] = {
       "Print the selected ConPTY backend and exit" },
     { "--verbose", "-v", 0, NULL,
       "Log the PTY backend, child command and other diagnostics" },
+    { "--version", "-V", 0, NULL, "Show the version and exit" },
     { "--help", "-h", 0, NULL, "Show this help" },
     { NULL, NULL, 0, NULL, NULL }
 };
@@ -151,6 +152,14 @@ static void print_help(void)
     printf("  coffer -c 68 -r 20 -w 5 -- htop\n");
     printf("  coffer -r 24 -c 80 -f test.script -- mudlark carrionfields.net 4449\n");
     printf("\nRun 'coffer --help-spec' for machine-readable flag listing.\n");
+}
+
+/* One line, `name version`, so `coffer --version | awk '{print $2}'`
+ * works without parsing a banner. PACKAGE_VERSION is the recomputed
+ * version configure wrote into config.h (see configure.ac). */
+static void print_version(void)
+{
+    printf("coffer %s\n", PACKAGE_VERSION);
 }
 
 static void print_help_spec(void)
@@ -558,6 +567,11 @@ int main(int argc, char *argv[])
         }
 
         const FlagDef *f = &OPTIONS[fi];
+
+        if (strcmp(f->name, "--version") == 0) {
+            print_version();
+            return 0;
+        }
 
         if (strcmp(f->name, "--help") == 0) {
             print_help();

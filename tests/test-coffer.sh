@@ -305,6 +305,21 @@ case "$out" in
 *) say_fail "dump-kbd did not print the protocol state" ;;
 esac
 
+# --- 16. --version prints one `name version` line and nothing else ---
+out=$("$COFFER" --version 2>/dev/null)
+case "$out" in
+"coffer "*) ;;
+*) say_fail "--version did not print 'coffer VERSION' (got '$out')" ;;
+esac
+nlines=$(printf '%s\n' "$out" | wc -l)
+[ "$nlines" -eq 1 ] || say_fail "--version printed $nlines lines"
+# -V is the same switch, and neither needs a pty or a child.
+short=$("$COFFER" -V 2>/dev/null)
+case "$short" in
+"$out") ;;
+*) say_fail "-V disagrees with --version ('$short' vs '$out')" ;;
+esac
+
 if [ "$fail" -ne 0 ]; then
 	echo "test-coffer.sh: $fail failure(s)" >&2
 	exit 1
