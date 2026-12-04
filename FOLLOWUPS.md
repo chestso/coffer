@@ -141,7 +141,8 @@ the transmit/place/delete paths, which already work.
   wire-format divergences the unit tests cannot. Worth doing once before
   relying on the animation paths in a front end.
 - **One animation clock (optional).** The store's `cfr_img_tick` drives
-  kitty frames; Lottie keeps its own ThorVG clock. A per-source
+  kitty frames; Lottie keeps its own playback clock
+  (`cfr_lottie_present()` takes presentation time). A per-source
   `advance` hook on the policy table would let one host call drive both,
   with `cfr_lottie_present/tick` as wrappers. Don't hold anything on it —
   only if the host side wants a single scheduler call.

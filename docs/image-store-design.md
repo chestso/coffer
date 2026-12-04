@@ -192,7 +192,8 @@ there is no scale conversion left in the store (item 13, §7).
 
 ### F9 — the lottie subsystem keeps a parallel record array
 
-`lottie.c` keeps `LtRec` (json arena, ThorVG handles, playback state)
+`lottie.c` keeps `LtRec` (the JSON document, design/raster size, placements,
+playback state)
 **and** the shared store's `CfrImg` (pixels). It reconciles the two
 after every store mutation (`cfr_lottie_note_scroll`,
 `cfr_lottie_clear_display_rows` walk the store to find out which
@@ -341,7 +342,7 @@ The store must satisfy, and the tests must pin:
     (`cfr_img_find_by_handle`), so a lottie image that the store
     evicted is detected by the store, not by a parallel walk.
 17. Keep the `LtRec` array for the things the store does not model
-    (ThorVG handles, the JSON arena, playback state) — that is its job.
+    (the JSON document, placements, playback state) — that is its job.
     But the "is my image still alive?" question must be answered by the
     store (one source of truth), not by a reconcile pass that walks two
     arrays.
