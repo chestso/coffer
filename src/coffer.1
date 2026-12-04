@@ -117,6 +117,11 @@ only restricts the
 and
 .B \-\-style\-data
 detail to the selected rows.
+.I ROW
+is a unified row, as in a script: a negative value addresses the
+scrollback
+.RB ( \-1
+is the line most recently scrolled off).
 .TP
 \fB\-\-cell\-data\fR, \fB\-d\fR
 After the final dump, print per-cell detail (codepoint, width, style,
@@ -493,9 +498,9 @@ get their own
 .B CMD
 lines.
 .B \-\-help\-spec
-itself is handled before option parsing, so it has no
+itself is listed among the
 .B FLAG
-line in that listing.
+lines.
 A driver that needs a command greps for
 .B CMD<TAB>NAME
 and skips when the installed binary predates it, instead of guessing

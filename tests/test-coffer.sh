@@ -80,8 +80,9 @@ for c in wait wait-for send raw assert-contains assert-not-contains \
 	*) say_fail "--help-spec lacks CMD $c" ;;
 	esac
 done
-# The options a driver probes for before passing them.
-for f in --feed --kbd-data; do
+# The options a driver probes for before passing them. --help-spec lists
+# itself, so the same grep finds it.
+for f in --feed --kbd-data --help-spec; do
 	case "$spec" in
 	*"$(printf 'FLAG\t%s' "$f")"*) ;;
 	*) say_fail "--help-spec lacks FLAG $f" ;;
@@ -319,6 +320,40 @@ case "$short" in
 "$out") ;;
 *) say_fail "-V disagrees with --version ('$short' vs '$out')" ;;
 esac
+
+# --- 17. -d/-S follow --show-row into the scrollback ------------------
+# --show-row takes unified rows, so a negative one addresses history and
+# the detail dump must go there too, with or without -q.
+printf 'sb-zero\nsb-one\nsb-two\nsb-three\n' >"$tmp/sb.raw"
+out=$("$COFFER" -c 40 -r 2 --feed "$tmp/sb.raw" -s -1 -d 2>/dev/null)
+case "$out" in
+*"render cells row=-1"*) ;;
+*) say_fail "-s -1 -d did not dump the scrollback row's cells" ;;
+esac
+out=$("$COFFER" -c 40 -r 2 --feed "$tmp/sb.raw" -s -1 -S 2>/dev/null)
+case "$out" in
+*"render styles row=-1"*) ;;
+*) say_fail "-s -1 -S did not dump the scrollback row's styles" ;;
+esac
+out=$("$COFFER" -c 40 -r 2 --feed "$tmp/sb.raw" -q -s -1 2>/dev/null)
+case "$out" in
+*"-1|sb-"*) ;;
+*) say_fail "-q -s -1 did not print the newest scrollback row" ;;
+esac
+
+# --- 18. emit and emit-raw need no child -----------------------------
+# They feed the parser directly, so unlike send/raw they still work on a
+# feed-only run.
+cat >"$tmp/feed-emit.script" <<'EOF'
+emit "emitted-text\n"
+emit-raw 41 42
+assert-contains "emitted-text"
+assert-contains "AB"
+EOF
+if ! "$COFFER" -c 40 -r 6 --feed "$tmp/feed.raw" \
+        -f "$tmp/feed-emit.script" >/dev/null 2>&1; then
+        say_fail "emit/emit-raw failed on a feed-only run"
+fi
 
 if [ "$fail" -ne 0 ]; then
 	echo "test-coffer.sh: $fail failure(s)" >&2

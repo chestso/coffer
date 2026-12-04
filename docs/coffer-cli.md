@@ -112,10 +112,12 @@ with no child has nothing to drain, so the wait is skipped there.
 
 `--show-row` without `--quiet` still prints the full screen: it only
 restricts the `--cell-data` / `--style-data` detail to the selected
-rows. `--quiet` has no effect without `--show-row`. `--cell-data`
-prints what `render cells` does (codepoint, width, style, hyperlink key)
-and `--style-data` what `render styles` does, for every row or the
-selected ones.
+rows. `--quiet` has no effect without `--show-row`. Rows are the same
+unified coordinates the script commands use, so `-s -1` names the line
+most recently scrolled off and `-s -1 -d` inspects its cells.
+`--cell-data` prints what `render cells` does (codepoint, width, style,
+hyperlink key) and `--style-data` what `render styles` does, for every
+row or the selected ones.
 
 `--env` is applied after the built-ins (`TERM`, `COLORTERM`,
 `TERM_PROGRAM`), and an empty value unsets the variable — including a
@@ -473,10 +475,9 @@ child inherits, and `COFFER_CONPTY_DIR` must be a Windows/mixed path
 there because the Win32 loader reads it (see `--conpty` above).
 
 `coffer --help` shows all options and script commands with descriptions.
-`--help-spec` is handled before option parsing, so the help only points
-at it on its last line and its own output has no `FLAG` line for it;
 `coffer --help-spec` emits the tab-separated listing for downstream
-tooling. `coffer --version` prints the single line `coffer VERSION`.
+tooling, with a `FLAG` line for every option including itself.
+`coffer --version` prints the single line `coffer VERSION`.
 
 ## Man page
 

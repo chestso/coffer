@@ -79,6 +79,8 @@ static const FlagDef OPTIONS[] = {
       "Log the PTY backend, child command and other diagnostics" },
     { "--version", "-V", 0, NULL, "Show the version and exit" },
     { "--help", "-h", 0, NULL, "Show this help" },
+    { "--help-spec", NULL, 0, NULL,
+      "Emit a machine-readable flag + command listing and exit" },
     { NULL, NULL, 0, NULL, NULL }
 };
 
@@ -478,6 +480,15 @@ static void dump_one_row_text(CfrTerm *vt, int row)
     free(buf);
 }
 
+static void dump_one_row_detail(CfrTerm *vt, int row, int show_cells,
+                                int show_styles)
+{
+    if (show_cells)
+        cfr_script_dump(vt, stdout, CFR_SCRIPT_DUMP_CELLS, row, 0, -1);
+    if (show_styles)
+        cfr_script_dump(vt, stdout, CFR_SCRIPT_DUMP_STYLES, row, 0, 0);
+}
+
 static void final_dump(CfrTerm *vt, const int *show_rows, int n_show,
                        int show_cells, int show_styles, int show_kbd,
                        int quiet)
@@ -490,37 +501,25 @@ static void final_dump(CfrTerm *vt, const int *show_rows, int n_show,
     if (quiet && n_show > 0) {
         /* Only the requested rows. */
         for (int i = 0; i < n_show; i++) {
-            int r = show_rows[i];
-            dump_one_row_text(vt, r);
-            if (show_cells)
-                cfr_script_dump(vt, stdout, CFR_SCRIPT_DUMP_CELLS, r,
-                                0, -1);
-            if (show_styles)
-                cfr_script_dump(vt, stdout, CFR_SCRIPT_DUMP_STYLES, r,
-                                0, 0);
+            dump_one_row_text(vt, show_rows[i]);
+            dump_one_row_detail(vt, show_rows[i], show_cells, show_styles);
         }
         return;
     }
 
     cfr_script_dump(vt, stdout, CFR_SCRIPT_DUMP_VISIBLE, 0, 0, 0);
-    if (show_cells || show_styles) {
-        for (int r = 0; r < rows; r++) {
-            if (n_show > 0) {
-                int found = 0;
-                for (int i = 0; i < n_show; i++)
-                    if (show_rows[i] == r)
-                        found = 1;
-                if (!found)
-                    continue;
-            }
-            if (show_cells)
-                cfr_script_dump(vt, stdout, CFR_SCRIPT_DUMP_CELLS, r,
-                                0, -1);
-            if (show_styles)
-                cfr_script_dump(vt, stdout, CFR_SCRIPT_DUMP_STYLES, r,
-                                0, 0);
-        }
+    if (!show_cells && !show_styles)
+        return;
+    /* Detail for the whole screen, or only for the rows named with
+     * --show-row. Those are unified rows, so a negative one addresses
+     * the scrollback just as it does in a script. */
+    if (n_show > 0) {
+        for (int i = 0; i < n_show; i++)
+            dump_one_row_detail(vt, show_rows[i], show_cells, show_styles);
+        return;
     }
+    for (int r = 0; r < rows; r++)
+        dump_one_row_detail(vt, r, show_cells, show_styles);
 }
 
 /* ================================================================ */
@@ -543,13 +542,6 @@ int main(int argc, char *argv[])
     const char *conpty_dir = NULL;
     int conpty_info = 0;
     int verbose = 0;
-
-    for (int i = 1; i < argc; i++) {
-        if (strcmp(argv[i], "--help-spec") == 0) {
-            print_help_spec();
-            return 0;
-        }
-    }
 
     int cmd_start = argc;
     for (int i = 1; i < argc; i++) {
@@ -575,6 +567,11 @@ int main(int argc, char *argv[])
 
         if (strcmp(f->name, "--help") == 0) {
             print_help();
+            return 0;
+        }
+
+        if (strcmp(f->name, "--help-spec") == 0) {
+            print_help_spec();
             return 0;
         }
 
