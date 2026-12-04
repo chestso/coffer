@@ -1769,7 +1769,7 @@ static void test_transmit_no_cursor_move(void)
  * FIRST chunk's stash — including its has_ flags. Dropping the flag
  * (but keeping the value) made the cursor advance by rows-1 anyway,
  * which showed up as ~image-height blank rows below every chunked
- * image (boba's images are always chunked: > 3 KiB payloads). */
+ * image (nacre's images are always chunked: > 3 KiB payloads). */
 static void test_chunked_transmit_no_cursor_move(void)
 {
     CfrTerm *vt = make_term(24, 80);

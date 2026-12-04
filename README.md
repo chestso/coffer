@@ -483,7 +483,7 @@ banner: the Unicode version and SHA-256 of every UCD file, the SHA-256 of
 the generator, and the exact command that produced it. All the width and
 grapheme logic stays in `src/width.c`, which includes the header; the
 `--prefix`/`--type` flags let another project vendor the same tables under
-its own names (boba keeps such a copy so it stays free of any dependency
+its own names (nacre keeps such a copy so it stays free of any dependency
 on coffer). Never hand-edit the generated header.
 
 ### Regenerating the emoji ZWJ sequence fixture

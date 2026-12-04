@@ -14,7 +14,7 @@ Emits a data-only header — sorted, non-overlapping {lo, hi} ranges and a
 
 The output carries a provenance banner: the Unicode version and SHA-256 of
 every UCD file it was built from, the SHA-256 of this generator, and the
-exact command line. That is what makes a vendored copy (boba keeps one, to
+exact command line. That is what makes a vendored copy (nacre keeps one, to
 stay dependency-free) auditable: a stale copy is visible at a glance, and
 `--prefix`/`--type` let another project emit the same data under its own
 names without linking coffer.
@@ -25,7 +25,7 @@ Usage:
     # Use a local UCD directory instead of downloading:
     python3 src/scripts/gen_unicode_tables.py --ucd /path/to/UCD --out src/unicode_tables.h
 
-    # Another project's vocabulary (boba's sync script):
+    # Another project's vocabulary (nacre's sync script):
     python3 .../gen_unicode_tables.py --prefix TU_ --type TuiRange --out src/unicode_tables.h
 
 Rerun when the target Unicode version changes; commit the regenerated

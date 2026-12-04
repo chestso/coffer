@@ -1,4 +1,4 @@
-/* Repro harness: kitty graphics via coffer, as boba/nevermore emit it.
+/* Repro harness: kitty graphics via coffer, as nacre/nevermore emit it.
  *
  * 1. transmit + place (a=T) with a PNG payload
  * 2. check image + placement state
@@ -65,14 +65,14 @@ int main(void)
 
     char seq[4096];
 
-    /* boba's exact head: a=T,f=100,s=8,v=8,c=4,r=2,i=1,q=2,C=1 */
+    /* nacre's exact head: a=T,f=100,s=8,v=8,c=4,r=2,i=1,q=2,C=1 */
     snprintf(seq, sizeof(seq),
              "\x1b_Ga=T,f=100,s=8,v=8,c=4,r=2,i=1,q=2,C=1;%s\x1b\\", PNG_B64);
     cfr_input_write(vt, (const uint8_t *)seq, strlen(seq));
     dump(vt, "after a=T transmit+place");
     printf("    output: %s\n", g_out);
 
-    /* boba then emits the reserved rows: \r\n x disp_rows */
+    /* nacre then emits the reserved rows: \r\n x disp_rows */
     cfr_input_write(vt, (const uint8_t *)"\r\n\r\n", 4);
     dump(vt, "after row reservation");
 

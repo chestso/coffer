@@ -4,7 +4,7 @@ Status: **all eight phases implemented** (the data model, the lifetimes,
 the damage, the buffer dimensions, the Lottie reconciliation, the
 public surface, the tests, the consumers). The findings F1–F9 are
 fixed; the reproducers under `tests/repro/` show the fixed behaviour.
-Owner repo: **coffer** (the engine; portty/nevermore/boba are consumers).
+Owner repo: **coffer** (the engine; portty/nevermore/nacre are consumers).
 Last updated: 2026-11-27.
 
 > This file is the design AND the state tracker. It is written so the work
@@ -14,7 +14,7 @@ Last updated: 2026-11-27.
 
 ## 0. The report
 
-Observed with **nevermore + boba running inside portty** (the user's
+Observed with **nevermore + nacre running inside portty** (the user's
 report):
 
 1. "image eviction of images appears random, they do not disappear from
@@ -123,7 +123,7 @@ by a following iTerm2 image (source flips KITTY→ITERM, pixels 8x8 →
 The kitty placement then points at the other protocol's pixels.
 
 **Impact:** "images disappear at random" whenever two protocols (or two
-clients with overlapping id spaces) share a session. boba's kitty ids
+clients with overlapping id spaces) share a session. nacre's kitty ids
 come from a per-transcript counter that starts at 1, so the FIRST
 image of a session collides with the first sixel/iTerm2 image.
 
@@ -149,13 +149,13 @@ replaces the old image data but is not actually displayed until a
 placement for it is created."_
 
 coffer follows that for `a=t`/`a=T` with an explicit `i=` — but
-nevermore/boba re-send the same id for a _new_ picture, and the old
+nevermore/nacre re-send the same id for a _new_ picture, and the old
 placement disappears with the image. Repro (`tests/repro/repro.c`): the
 re-transmit moved the placement to the cursor's row (a new placement
 was created) and the old one was gone.
 
 This is spec-conformant, but it is a footgun for a client that reuses
-ids. boba never reuses ids (`image_seq` is monotonic for the
+ids. nacre never reuses ids (`image_seq` is monotonic for the
 transcript's lifetime), so this is **not** the reported bug — it is a
 constraint the fix must respect.
 
@@ -168,7 +168,7 @@ never ST-terminated is simply not dispatched at all. Repro
 same 21 MB transmit; without the terminator the image never lands and
 no error is emitted.
 
-**Impact:** low (boba always terminates), but it is the shape of the
+**Impact:** low (nacre always terminates), but it is the shape of the
 "silently nothing" family the report is about.
 
 ### F8 — `content_scale` inflates the buffer dimensions the host reads
@@ -386,9 +386,9 @@ run in CI).
     the handle too. The host-side regression test
     (`portty/tests/test_kitty.c`) copies exactly what the renderer
     copies, at `content_scale = 2.0`.
-20. **nevermore/boba**: no change is required — boba's kitty bytes are
+20. **nevermore/nacre**: no change is required — nacre's kitty bytes are
     correct (`a=T,f=100,s=,v=,c=,r=,i=,q=2,C=1` + chunking + the row
-    reservation). The client-id reuse is already avoided by boba's
+    reservation). The client-id reuse is already avoided by nacre's
     monotonic `image_seq`.
 
 ## 4. Out of scope (deliberately)
