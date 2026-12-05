@@ -187,7 +187,9 @@ compositing. See the portty README for renderer-side details.
   a release `:3` in the modifiers field; without 0x2 a repeat is an
   ordinary press and a release is dropped. `cfr_send_key_code_event()`
   sends a printable key by its unshifted codepoint plus the shifted
-  form: the shifted form folds Shift into the legacy byte, rides as the
+  form: the shifted form folds Shift into the legacy byte — under Ctrl
+  as well, for any key that is not a lowercase letter, so
+  Ctrl+Shift+minus is the 0x1f byte — rides as the
   CSI-u alternate under 0x4, and becomes the associated text under
   0x10 (`CSI 49;2;33u` for Shift+1). 0x8 reports text keys and the
   modifier keys as key events. Disambiguate pulls only the ambiguous

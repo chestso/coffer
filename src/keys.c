@@ -729,11 +729,17 @@ static void encode_function_key(CfrTerm *vt, CfrKey key, CfrMods cmods,
 }
 
 /* The bytes the legacy encoding sends for a printable key under one
- * modifier combination, per the protocol's legacy text-key algorithm. The
- * legacy combinations are Shift, Alt, Ctrl, Shift+Alt and Ctrl+Alt over the
- * unshifted key; anything else (notably Ctrl+Shift) is a CSI-u key so the
- * application can recover both modifiers. Returns false when the
- * combination has no legacy form. */
+ * modifier combination, per kitty's reference encoder
+ * (encode_printable_ascii_key_legacy). The shifted form folds into the
+ * key while Shift is held — for every key when Ctrl is absent, and for
+ * any key that is not a lowercase letter when Ctrl is present — and the
+ * folded key then takes the plain Shift/Alt/Ctrl/Ctrl+Alt encodings:
+ * Ctrl+Shift+minus maps the folded '_' through the ctrl table, which is
+ * the 0x1f byte readline binds as undo, while a letter under Ctrl+Shift
+ * keeps the CSI-u form so both modifier bits survive. The protocol's
+ * example table says CSI-u for every Ctrl+Shift key; the encoder folds,
+ * and the encoder is the reference. Returns false when the combination
+ * has no legacy form. */
 static bool legacy_printable(uint32_t key, uint32_t shifted, unsigned mods,
                              uint32_t *out, bool *esc_prefix)
 {
@@ -751,36 +757,34 @@ static bool legacy_printable(uint32_t key, uint32_t shifted, unsigned mods,
         return true;
     }
 
-    if (mods & KITTY_MOD_CTRL) {
-        switch (mods) {
-        case KITTY_MOD_CTRL:
-            *out = ctrl_mapped(key);
-            return true;
-        case KITTY_MOD_CTRL | KITTY_MOD_ALT:
-            *out = ctrl_mapped(key);
-            *esc_prefix = true;
-            return true;
-        default:
-            return false;
-        }
+    unsigned orig = mods;
+    if ((mods & KITTY_MOD_SHIFT) && shifted && shifted != key &&
+        (!(mods & KITTY_MOD_CTRL) || key < 'a' || key > 'z')) {
+        key = shifted;
+        mods &= ~KITTY_MOD_SHIFT;
     }
 
-    uint32_t ch = (shifted && shifted != key) ? shifted : key;
-    switch (mods) {
-    case KITTY_MOD_SHIFT:
-        *out = ch;
+    /* The Shift-only case reads the pre-fold value: a folded key has no
+     * Shift bit left, but the key it folded into is the output. */
+    if (orig == KITTY_MOD_SHIFT) {
+        *out = key;
         return true;
-    case KITTY_MOD_ALT:
+    }
+    if (mods == KITTY_MOD_ALT) {
         *out = key;
         *esc_prefix = true;
         return true;
-    case KITTY_MOD_SHIFT | KITTY_MOD_ALT:
-        *out = ch;
+    }
+    if (mods == KITTY_MOD_CTRL) {
+        *out = ctrl_mapped(key);
+        return true;
+    }
+    if (mods == (KITTY_MOD_CTRL | KITTY_MOD_ALT)) {
+        *out = ctrl_mapped(key);
         *esc_prefix = true;
         return true;
-    default:
-        return false;
     }
+    return false;
 }
 
 /* Printable keys, identified by their unshifted codepoint. */

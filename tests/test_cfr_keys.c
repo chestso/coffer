@@ -1262,9 +1262,12 @@ static void test_legacy_ctrl_mapping(void)
     }
 }
 
-/* Shift and Ctrl together are not a legacy combination: the key is CSI-u
- * with the unshifted codepoint so the application gets both modifier
- * bits. Shift folds into the key for Shift+Alt. */
+/* Shift folds into the key before the ctrl table unless the key is a
+ * lowercase letter: Ctrl+Shift+minus is the Ctrl+_ byte 0x1f (readline's
+ * undo) and Ctrl+Shift+1 is '!', while a letter keeps the CSI-u form so
+ * both modifier bits survive. Kitty's reference encoder folds the same
+ * way; its spec's example table says CSI-u for every Ctrl+Shift key, but
+ * the encoder is the reference. */
 static void test_legacy_ctrl_shift_text(void)
 {
     CfrTerm *vt = make_term();
@@ -1275,7 +1278,7 @@ static void test_legacy_ctrl_shift_text(void)
 
     clear_output();
     cfr_send_key_code(vt, '1', '!', CFR_MOD_CTRL | CFR_MOD_SHIFT);
-    ASSERT_STR_EQ(g_output_buf, "\x1b[49;6u");
+    ASSERT_STR_EQ(g_output_buf, "!");
 
     clear_output();
     cfr_send_key_code(vt, '1', '!', CFR_MOD_CTRL);
@@ -1289,6 +1292,29 @@ static void test_legacy_ctrl_shift_text(void)
     cfr_send_key_code(vt, ' ', 0, CFR_MOD_CTRL | CFR_MOD_SHIFT);
     ASSERT_EQ(g_output_len, (size_t)1);
     ASSERT_EQ((unsigned char)g_output_buf[0], 0x00u);
+
+    /* Ctrl+Shift+minus folds '_' into the key and maps it through the
+     * ctrl table: the 0x1f byte readline binds as undo. */
+    clear_output();
+    cfr_send_key_code(vt, '-', '_', CFR_MOD_CTRL | CFR_MOD_SHIFT);
+    ASSERT_EQ(g_output_len, (size_t)1);
+    ASSERT_EQ((unsigned char)g_output_buf[0], 0x1fu);
+
+    /* Alt rides the folded form as the ESC prefix. */
+    clear_output();
+    cfr_send_key_code(vt, '-', '_', CFR_MOD_CTRL | CFR_MOD_ALT | CFR_MOD_SHIFT);
+    ASSERT_STR_EQ(g_output_buf, "\x1b\x1f");
+
+    /* A shifted form with no ctrl mapping passes through untouched. */
+    clear_output();
+    cfr_send_key_code(vt, ';', ':', CFR_MOD_CTRL | CFR_MOD_SHIFT);
+    ASSERT_STR_EQ(g_output_buf, ":");
+
+    /* A letter never folds under Ctrl, so Ctrl+Alt+Shift keeps the
+     * CSI-u form that carries every modifier bit. */
+    clear_output();
+    cfr_send_key_code(vt, 'a', 'A', CFR_MOD_CTRL | CFR_MOD_ALT | CFR_MOD_SHIFT);
+    ASSERT_STR_EQ(g_output_buf, "\x1b[97;8u");
     cfr_free(vt);
 }
 
