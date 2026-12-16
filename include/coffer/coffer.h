@@ -233,6 +233,7 @@ typedef enum
     CFR_MODE_SIXEL_CURSOR_RIGHT, /* mode 8452 — cursor to right of graphic */
     CFR_MODE_META,               /* DECSET 1034 — meta key mode */
     CFR_MODE_LEFT_RIGHT_MARGINS, /* DECSET 69 — left/right margin support (DECSLRM) */
+    CFR_MODE_CLIPBOARD_EVENTS,   /* DECSET 5522 — kitty clipboard paste events */
 } CfrMode;
 
 /* ------------------------------------------------------------------ */
@@ -349,6 +350,18 @@ typedef enum
 /* Callbacks                                                           */
 /* ------------------------------------------------------------------ */
 
+/* One parsed OSC 5522 read request, handed to clipboard_read_allowed.
+ * All strings are owned by the parser and valid only for the call. */
+typedef struct
+{
+    bool primary;         /* loc=primary */
+    bool list_only;       /* payload was "." alone */
+    const char *id;       /* "" when absent; sanitised */
+    const char *password; /* decoded pw, "" when absent */
+    const char *name;     /* decoded name, "" when absent */
+    const char *mimes;    /* space-separated as sent; "" when list_only */
+} CfrClipboardRead;
+
 typedef struct
 {
     /* damage: a rectangular region of the visible grid changed (cell
@@ -434,6 +447,22 @@ typedef struct
      * scroll-boundary clear. Does NOT fire on update/extend.
      * NULL = host doesn't care. */
     void (*selection_changed)(bool active, void *user);
+
+    /* Clipboard reads (OSC 5522, read side). The feature is installed
+     * only when all four callbacks are non-NULL; otherwise DECRQM ?5522
+     * answers 0 and a read request falls through to `osc`. */
+    /* clipboard_read_allowed: may this read be answered? false -> EPERM. */
+    bool (*clipboard_read_allowed)(const CfrClipboardRead *req, void *user);
+    /* clipboard_mimes: the types on the clipboard (or the primary
+     * selection), space-separated. NULL = there is no such clipboard
+     * (ENOSYS). The host owns the buffer until it is handed back through
+     * clipboard_free. */
+    char *(*clipboard_mimes)(bool primary, void *user);
+    /* clipboard_data: the bytes of one type. NULL = type unavailable. */
+    void *(*clipboard_data)(const char *mime, bool primary, size_t *len,
+                            void *user);
+    /* clipboard_free: releases a pointer returned by the two above. */
+    void (*clipboard_free)(void *p, void *user);
 } CfrCallbacks;
 
 /* ------------------------------------------------------------------ */
@@ -597,7 +626,8 @@ void cfr_paste_end(CfrTerm *vt);
 /* Reset the *input protocol* state: the kitty keyboard protocol stack,
  * xterm modifyOtherKeys, application cursor keys (DECCKM) and
  * application keypad (DECKPAM), mouse reporting and focus reporting,
- * and a synchronized-output hold (DECSET 2026).
+ * clipboard paste events (DECSET 5522), and a synchronized-output hold
+ * (DECSET 2026).
  * The screen, the scrollback and the bracketed-paste mode are left
  * alone — bracketed paste is a mode a shell owns (bash enables it at
  * startup), so clearing it would break pasting into the shell.

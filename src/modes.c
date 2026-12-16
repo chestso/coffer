@@ -217,6 +217,9 @@ void cfr_reset_input_state(CfrTerm *vt)
     /* A program that died mid-frame leaves this set; the screen would
      * never repaint (cfr_damage_flush holds everything while it is on). */
     vt->modes[CFR_MODE_SYNC_OUTPUT] = false;
+    /* A program that enabled clipboard paste events and died must not
+     * leave the terminal sending events to the shell. */
+    vt->modes[CFR_MODE_CLIPBOARD_EVENTS] = false;
 
     if (vt->callbacks.set_mode) {
         for (size_t i = 0; i < sizeof(prev_modes) / sizeof(prev_modes[0]); ++i) {

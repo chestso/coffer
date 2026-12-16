@@ -34,6 +34,7 @@ libcoffer_a_SOURCES = \
     hyperlink.c \
     log.c \
     selection.c \
+    clipboard.c \
     introspect.c \
     script_parse.c \
     script_exec.c \

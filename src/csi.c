@@ -395,6 +395,11 @@ static void mode_set(CfrTerm *vt, bool on)
             if (on && should_log_once(vt, CFR_LOGGED_LR_MARGIN))
                 cfr_log(vt, CFR_LOG_WARN, "left/right margins (?69) accepted but not enforced");
             break;
+        case 5522: /* kitty clipboard paste events — only when the host
+                    * installed the callbacks; an unknown mode otherwise. */
+            if (cfr_clipboard_installed(vt))
+                cfr_mode_flag_set(vt, CFR_MODE_CLIPBOARD_EVENTS, on);
+            break;
         default:
             break;
         }
@@ -494,6 +499,10 @@ static int dec_mode_report(const CfrTerm *vt, uint32_t m)
         return 3;
     case 8452: /* cursor to the right of a sixel */
         return vt->modes[CFR_MODE_SIXEL_CURSOR_RIGHT] ? 1 : 2;
+    case 5522: /* kitty clipboard paste events */
+        if (!cfr_clipboard_installed(vt))
+            return 0;
+        return vt->modes[CFR_MODE_CLIPBOARD_EVENTS] ? 1 : 2;
     /* The three alt-screen entry points share one screen state. */
     case 47:
     case 1047:
