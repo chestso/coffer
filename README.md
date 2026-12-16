@@ -120,6 +120,17 @@ compositing. See the portty README for renderer-side details.
   `cfr_palette_rgb()` or the `cfr_style_fg_rgb()` / `_bg_` / `_ul_`
   helpers. Overrides are global across the alternate screen and reset on
   RIS. `cfr_default_palette_rgb()` still reports the built-in values.
+- **Clipboard reads (OSC 5522)** — the read side of kitty's clipboard
+  protocol. `DECSET ?5522` enables paste events; `cfr_clipboard_paste_event()`
+  sends the app the available type list plus a one-time password instead of
+  pasting, and the app fetches one type with an OSC 5522 read request.
+  Requests are answered synchronously from four host callbacks
+  (`clipboard_read_allowed`, `clipboard_mimes`, `clipboard_data`,
+  `clipboard_free`) that own the clipboard data and consent policy; replies
+  are `OK`/`DATA`/`DONE` (or `EPERM`/`ENOSYS`), with DATA chunked at 4096
+  raw bytes. The feature exists only when all four callbacks are installed;
+  otherwise DECRQM `?5522` answers `0` and requests fall through to the
+  generic `osc` callback. See [`docs/clipboard-protocol.md`](docs/clipboard-protocol.md).
 - **Cursor style (DECSCUSR)** — `CSI Ps SP q` sets the cursor shape
   (block / underline / bar) and its blinking per xterm's Ps table,
   tracked in `CfrCursor.shape` / `.blink`; Ps = 7 restores the initial
@@ -232,6 +243,8 @@ Design notes for specific features are in [`docs/`](docs/):
   command vocabulary, state machine, and memory model
 - [`docs/ambiguous-width-design.md`](docs/ambiguous-width-design.md) —
   ambiguous-width rendering design
+- [`docs/clipboard-protocol.md`](docs/clipboard-protocol.md) — OSC 5522
+  clipboard reads: mode, request/reply format, callbacks, paste events
 
 ## Memory model
 
@@ -328,6 +341,7 @@ make check TESTS='test_cfr_parser test_cfr_keys test_cfr_sixel test_cfr_osc_1337
 | ---------------------- | -------------------------------------------------------------------------------------------------------------------------- |
 | `test_cfr_parser`      | CSI/OSC/ESC/DCS dispatch, cursor, scroll, charsets, DEC modes, DECSC/DECRC, tabs (TBC), OSC 8 hyperlinks, ambiguous-width  |
 | `test_cfr_palette`     | OSC 4/104 palette overrides, query replies, damage on change, indexed-style repaint                                        |
+| `test_cfr_clipboard`   | OSC 5522 read side: mode/DECRQM, request parsing, OK/DATA/DONE/EPERM/ENOSYS replies, chunking, paste events                |
 | `test_cfr_keys`        | Kitty keyboard protocol (all five flags), push/pop/set/query, legacy tables                                                |
 | `test_cfr_pty`         | Integration: spawns child on real PTY, pipes output through engine                                                         |
 | `test_cfr_sixel`       | Sixel decode, color registers, RLE, placement, scrolling                                                                   |
