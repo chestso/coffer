@@ -166,6 +166,28 @@ an empty
 .I VALUE
 unsets the variable, including a built-in.
 .TP
+\fB\-\-clipboard\fR \fIMIME=FILE\fR
+Serve
+.IR FILE
+as type
+.I MIME
+for the OSC 5522 clipboard read protocol (repeatable, up to 16 entries).
+The file is read whole at startup and capped at 16 MiB; an unreadable,
+malformed or oversized entry exits with status 2.
+Without this or
+.BR \-\-clipboard\-primary ,
+the clipboard callbacks are not installed and the CLI behaves as before.
+List requests are always answered; a data request needs the one-time
+password issued by the
+.B paste\-event
+script command, which consumes it (the password is a counter-derived test
+string, not a secret).
+.TP
+\fB\-\-clipboard\-primary\fR \fIMIME=FILE\fR
+Like
+.BR \-\-clipboard ,
+for the primary selection.
+.TP
 \fB\-\-conpty\fR \fIMODE\fR
 Windows ConPTY backend:
 .BR auto " (default),"
@@ -473,6 +495,12 @@ This is what
 prints, and it is the way to catch a program that pushed the protocol
 and died before popping it.
 .TP
+.BI "paste\-event " "[primary]"
+Issue a one-time password and send an OSC 5522 clipboard paste event for
+the clipboard (or the primary selection); the event's OK, DATA (base64
+type list) and DONE packets go to the child's tty.
+Fails the run when the mode is off or no clipboard was configured.
+.TP
 .B quit
 End the script run early, successfully.
 The final dump still happens.
@@ -496,7 +524,9 @@ and
 .B render styles
 get their own
 .B CMD
-lines.
+lines, as does the CLI's own
+.B paste\-event
+extension command.
 .B \-\-help\-spec
 itself is listed among the
 .B FLAG
@@ -589,6 +619,13 @@ or
 .B await\-exit
 timed out, the script could not be read or parsed, an option was
 invalid, or another runtime error occurred.
+.TP
+.B 2
+A
+.B \-\-clipboard
+or
+.B \-\-clipboard\-primary
+entry could not be loaded (malformed, unreadable, or over 16 MiB).
 .PP
 The exit status of the child is not propagated; use
 .B await\-exit

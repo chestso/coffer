@@ -29,6 +29,9 @@
 
 #include "pty_internal.h"
 
+#define CLIP_MAX_ENTRIES 16
+#define CLIP_MAX_BYTES   ((size_t)16 * 1024u * 1024u)
+
 #ifdef _WIN32
 #include <wchar.h>
 #include <windows.h>
@@ -69,6 +72,10 @@ static const FlagDef OPTIONS[] = {
     { "--env", NULL, 1, "KEY=VAL",
       "Set a child env var (repeatable; applied after the built-ins; "
       "an empty value unsets it)" },
+    { "--clipboard", NULL, 1, "MIME=FILE",
+      "Serve MIME from FILE as the clipboard (repeatable, up to 16)" },
+    { "--clipboard-primary", NULL, 1, "MIME=FILE",
+      "Serve MIME from FILE as the primary selection (repeatable, up to 16)" },
     { "--conpty", NULL, 1, "MODE",
       "Windows ConPTY backend: auto (default), bundled, or system" },
     { "--conpty-dir", NULL, 1, "DIR",
@@ -89,6 +96,15 @@ static const FlagDef OPTIONS[] = {
  * CMD lines, --help as the human listing. A driver that needs
  * `wait-for` greps the spec for "CMD\twait-for" instead of guessing
  * from a version number. */
+
+/* Host extension commands the CLI registers with the script engine;
+ * listed alongside the core vocabulary by --help and --help-spec. */
+static const CfrScriptCmdDef CLI_EXT_COMMANDS[] = {
+    { "paste-event", "[primary]",
+      "Send an OSC 5522 clipboard paste event (primary: primary selection)" },
+    { NULL, NULL, NULL }
+};
+static const char *const CLI_EXT_NAMES[] = { "paste-event", NULL };
 
 static int matches_flag(const char *arg, const FlagDef *def)
 {
@@ -144,6 +160,15 @@ static void print_help(void)
             snprintf(label, sizeof(label), "%s", cmds[i].name);
         printf("  %-30s  %s\n", label, cmds[i].desc);
     }
+    for (size_t i = 0; CLI_EXT_COMMANDS[i].name; i++) {
+        char label[80];
+        if (CLI_EXT_COMMANDS[i].args)
+            snprintf(label, sizeof(label), "%s %s", CLI_EXT_COMMANDS[i].name,
+                     CLI_EXT_COMMANDS[i].args);
+        else
+            snprintf(label, sizeof(label), "%s", CLI_EXT_COMMANDS[i].name);
+        printf("  %-30s  %s\n", label, CLI_EXT_COMMANDS[i].desc);
+    }
     printf("\n  send/raw write to the PTY INPUT (the child's stdin), never to\n"
            "  coffer's parser. To emit escape sequences the terminal processes,\n"
            "  have the child print them (e.g. printf '\\033[?12l').\n"
@@ -178,6 +203,12 @@ static void print_help_spec(void)
     for (size_t i = 0; i < n_cmds; i++) {
         const char *args = cmds[i].args ? cmds[i].args : "-";
         printf("CMD\t%s\t%s\t%s\n", cmds[i].name, args, cmds[i].desc);
+    }
+    for (size_t i = 0; CLI_EXT_COMMANDS[i].name; i++) {
+        const char *args =
+            CLI_EXT_COMMANDS[i].args ? CLI_EXT_COMMANDS[i].args : "-";
+        printf("CMD\t%s\t%s\t%s\n", CLI_EXT_COMMANDS[i].name, args,
+               CLI_EXT_COMMANDS[i].desc);
     }
 }
 
@@ -354,8 +385,26 @@ static void drain(CfrTerm *vt, PtyCtx *pty, double timeout_sec)
 
 typedef struct
 {
+    char *mime;
+    uint8_t *data;
+    size_t len;
+} ClipEntry;
+
+typedef struct
+{
     CfrTerm *vt;
     PtyCtx *pty;
+
+    ClipEntry clip[CLIP_MAX_ENTRIES];
+    int n_clip;
+    ClipEntry clip_primary[CLIP_MAX_ENTRIES];
+    int n_clip_primary;
+
+    /* One-time password for the last `paste-event` command. A
+     * counter-derived string, not a secret: this is a test tool. */
+    int otp_counter;
+    int otp_valid;
+    char otp[64];
 } HostCtx;
 
 static void host_pty_write(void *ud, const char *data, size_t len)
@@ -431,11 +480,223 @@ static int feed_file(CfrTerm *vt, const char *path)
     return rc;
 }
 
+/* ================================================================ */
+/* Clipboard host (OSC 5522 read side)                                */
+/* ================================================================ */
+
+/* Load one `MIME=FILE` clipboard entry. Returns 0 on success; on failure
+ * prints a diagnostic and leaves the entry empty. */
+static int load_clip_entry(ClipEntry *e, const char *spec, const char *flag)
+{
+    memset(e, 0, sizeof(*e));
+    const char *eq = strchr(spec, '=');
+    if (!eq || eq == spec || eq[1] == '\0') {
+        fprintf(stderr, "Error: %s expects MIME=FILE\n", flag);
+        return -1;
+    }
+    size_t mlen = (size_t)(eq - spec);
+    e->mime = malloc(mlen + 1);
+    if (!e->mime) {
+        fprintf(stderr, "Error: out of memory\n");
+        return -1;
+    }
+    memcpy(e->mime, spec, mlen);
+    e->mime[mlen] = '\0';
+
+    FILE *f = fopen(eq + 1, "rb");
+    if (!f) {
+        fprintf(stderr, "Error: %s: cannot read '%s': %s\n", flag, eq + 1,
+                strerror(errno));
+        free(e->mime);
+        e->mime = NULL;
+        return -1;
+    }
+
+    uint8_t buf[65536];
+    size_t cap = 0;
+    size_t n;
+    int failed = 0;
+    while ((n = fread(buf, 1, sizeof(buf), f)) > 0) {
+        if (n > CLIP_MAX_BYTES - e->len) {
+            fprintf(stderr, "Error: %s: '%s' exceeds 16 MiB\n", flag, eq + 1);
+            failed = 1;
+            break;
+        }
+        if (e->len + n > cap) {
+            size_t ncap = cap ? cap : 65536;
+            while (ncap < e->len + n)
+                ncap *= 2;
+            if (ncap > CLIP_MAX_BYTES)
+                ncap = CLIP_MAX_BYTES;
+            uint8_t *nd = realloc(e->data, ncap);
+            if (!nd) {
+                fprintf(stderr, "Error: out of memory\n");
+                failed = 1;
+                break;
+            }
+            e->data = nd;
+            cap = ncap;
+        }
+        memcpy(e->data + e->len, buf, n);
+        e->len += n;
+    }
+    if (!failed && ferror(f)) {
+        fprintf(stderr, "Error: %s: cannot read '%s': %s\n", flag, eq + 1,
+                strerror(errno));
+        failed = 1;
+    }
+    fclose(f);
+    if (failed) {
+        free(e->data);
+        free(e->mime);
+        memset(e, 0, sizeof(*e));
+        return -1;
+    }
+    return 0;
+}
+
+static void free_clip_entries(HostCtx *hc)
+{
+    for (int i = 0; i < hc->n_clip; i++) {
+        free(hc->clip[i].mime);
+        free(hc->clip[i].data);
+    }
+    hc->n_clip = 0;
+    for (int i = 0; i < hc->n_clip_primary; i++) {
+        free(hc->clip_primary[i].mime);
+        free(hc->clip_primary[i].data);
+    }
+    hc->n_clip_primary = 0;
+}
+
+static ClipEntry *clip_entries(HostCtx *hc, bool primary, int *count)
+{
+    if (primary) {
+        *count = hc->n_clip_primary;
+        return hc->clip_primary;
+    }
+    *count = hc->n_clip;
+    return hc->clip;
+}
+
+static bool host_clipboard_allowed(const CfrClipboardRead *req, void *user)
+{
+    HostCtx *hc = user;
+    /* List requests are always answered. A data request needs the
+     * one-time password issued by `paste-event`, and consumes it. The
+     * password is a counter-derived string, not a secret: the CLI is a
+     * test tool. */
+    if (req->list_only)
+        return true;
+    if (req->password[0] == '\0' || !hc->otp_valid ||
+        strcmp(req->password, hc->otp) != 0)
+        return false;
+    hc->otp_valid = 0;
+    hc->otp[0] = '\0';
+    return true;
+}
+
+static char *host_clipboard_mimes(bool primary, void *user)
+{
+    HostCtx *hc = user;
+    int n = 0;
+    ClipEntry *entries = clip_entries(hc, primary, &n);
+    if (n == 0)
+        return NULL;
+    size_t total = 0;
+    for (int i = 0; i < n; i++)
+        total += strlen(entries[i].mime) + (i ? 1 : 0);
+    char *out = malloc(total + 1);
+    if (!out)
+        return NULL;
+    size_t p = 0;
+    for (int i = 0; i < n; i++) {
+        if (i)
+            out[p++] = ' ';
+        size_t l = strlen(entries[i].mime);
+        memcpy(out + p, entries[i].mime, l);
+        p += l;
+    }
+    out[p] = '\0';
+    return out;
+}
+
+static void *host_clipboard_data(const char *mime, bool primary, size_t *len,
+                                 void *user)
+{
+    HostCtx *hc = user;
+    int n = 0;
+    ClipEntry *entries = clip_entries(hc, primary, &n);
+    for (int i = 0; i < n; i++) {
+        if (strcmp(entries[i].mime, mime) != 0)
+            continue;
+        void *copy = malloc(entries[i].len ? entries[i].len : 1);
+        if (!copy)
+            return NULL;
+        if (entries[i].len)
+            memcpy(copy, entries[i].data, entries[i].len);
+        *len = entries[i].len;
+        return copy;
+    }
+    return NULL;
+}
+
+static void host_clipboard_free(void *p, void *user)
+{
+    (void)user;
+    free(p);
+}
+
+/* `paste-event [primary]`: issue a one-time password and ask the engine
+ * to emit an OSC 5522 paste event. */
+static bool host_exec_ext(void *ud, const char *name, const char *args,
+                          int line, bool *fatal)
+{
+    HostCtx *hc = ud;
+    *fatal = false;
+    if (strcmp(name, "paste-event") != 0) {
+        fprintf(stderr, "line %d: unknown extension command '%s'\n", line,
+                name);
+        *fatal = true;
+        return false;
+    }
+    while (*args == ' ' || *args == '\t')
+        args++;
+    size_t alen = strlen(args);
+    while (alen > 0 &&
+           (args[alen - 1] == ' ' || args[alen - 1] == '\t' ||
+            args[alen - 1] == '\r'))
+        alen--;
+    bool primary = false;
+    if (alen > 0) {
+        if (alen == 7 && strncmp(args, "primary", 7) == 0) {
+            primary = true;
+        } else {
+            fprintf(stderr, "line %d: paste-event takes only 'primary'\n",
+                    line);
+            *fatal = true;
+            return false;
+        }
+    }
+    snprintf(hc->otp, sizeof(hc->otp), "cli-otp-%d", ++hc->otp_counter);
+    hc->otp_valid = 1;
+    if (!cfr_clipboard_paste_event(hc->vt, primary, hc->otp)) {
+        hc->otp_valid = 0;
+        fprintf(stderr,
+                "line %d: paste-event: not answered (mode off or no "
+                "clipboard)\n",
+                line);
+        *fatal = true;
+        return false;
+    }
+    return true;
+}
+
 static int run_script(HostCtx *hc, const char *script_path)
 {
     char err[512];
     CfrScript *script = cfr_script_load(script_path, err, sizeof(err),
-                                        NULL);
+                                        CLI_EXT_NAMES);
     if (!script) {
         fprintf(stderr, "%s: %s\n", script_path, err);
         return 1;
@@ -449,6 +710,7 @@ static int run_script(HostCtx *hc, const char *script_path)
         .emit = host_emit,
         .poll_exit = hc->pty ? host_poll_exit : NULL,
         .resize = hc->pty ? host_resize : NULL,
+        .exec_ext = host_exec_ext,
         .ud = hc,
     };
     CfrScriptRun *run = cfr_script_run_new(script, &host);
@@ -538,6 +800,10 @@ int main(int argc, char *argv[])
     int show_cells = 0, show_styles = 0, show_kbd = 0, quiet = 0;
     const char *envs[64];
     int n_env = 0;
+    const char *clip_specs[CLIP_MAX_ENTRIES];
+    int n_clip_specs = 0;
+    const char *clip_primary_specs[CLIP_MAX_ENTRIES];
+    int n_clip_primary_specs = 0;
     const char *conpty_mode = "auto";
     const char *conpty_dir = NULL;
     int conpty_info = 0;
@@ -601,6 +867,18 @@ int main(int argc, char *argv[])
                     envs[n_env++] = val;
                 else
                     fprintf(stderr, "Too many --env overrides (max 64)\n");
+            } else if (strcmp(f->name, "--clipboard") == 0) {
+                if (n_clip_specs < CLIP_MAX_ENTRIES)
+                    clip_specs[n_clip_specs++] = val;
+                else
+                    fprintf(stderr,
+                            "Too many --clipboard entries (max 16)\n");
+            } else if (strcmp(f->name, "--clipboard-primary") == 0) {
+                if (n_clip_primary_specs < CLIP_MAX_ENTRIES)
+                    clip_primary_specs[n_clip_primary_specs++] = val;
+                else
+                    fprintf(stderr,
+                            "Too many --clipboard-primary entries (max 16)\n");
             } else if (strcmp(f->name, "--conpty") == 0)
                 conpty_mode = val;
             else if (strcmp(f->name, "--conpty-dir") == 0)
@@ -628,6 +906,25 @@ int main(int argc, char *argv[])
         return 0;
     }
 
+    HostCtx hc = { 0 };
+    for (int i = 0; i < n_clip_specs; i++) {
+        if (load_clip_entry(&hc.clip[hc.n_clip], clip_specs[i],
+                            "--clipboard") != 0) {
+            free_clip_entries(&hc);
+            return 2;
+        }
+        hc.n_clip++;
+    }
+    for (int i = 0; i < n_clip_primary_specs; i++) {
+        if (load_clip_entry(&hc.clip_primary[hc.n_clip_primary],
+                            clip_primary_specs[i],
+                            "--clipboard-primary") != 0) {
+            free_clip_entries(&hc);
+            return 2;
+        }
+        hc.n_clip_primary++;
+    }
+
     char *const *cmd_argv =
         (cmd_start < argc) ? &argv[cmd_start] : NULL;
 
@@ -645,6 +942,7 @@ int main(int argc, char *argv[])
     CfrTerm *vt = cfr_new(&cfg);
     if (!vt) {
         fprintf(stderr, "cfr_new failed\n");
+        free_clip_entries(&hc);
         return 1;
     }
 
@@ -657,13 +955,23 @@ int main(int argc, char *argv[])
         pty = pty_spawn(rows, cols, cmd_argv, (char *const *)envs, n_env);
         if (!pty) {
             cfr_free(vt);
+            free_clip_entries(&hc);
             return 1;
         }
         g_pty = pty;
     }
 
+    hc.vt = vt;
+    hc.pty = pty;
+
     CfrCallbacks cb = { .output = cb_output };
-    cfr_set_callbacks(vt, &cb, NULL);
+    if (hc.n_clip > 0 || hc.n_clip_primary > 0) {
+        cb.clipboard_read_allowed = host_clipboard_allowed;
+        cb.clipboard_mimes = host_clipboard_mimes;
+        cb.clipboard_data = host_clipboard_data;
+        cb.clipboard_free = host_clipboard_free;
+    }
+    cfr_set_callbacks(vt, &cb, &hc);
 
     int rc = 0;
     if (feed_path && feed_file(vt, feed_path) != 0) {
@@ -672,8 +980,6 @@ int main(int argc, char *argv[])
         fprintf(stderr, "Waiting %.1fs for startup...\n", initial_wait);
         drain(vt, pty, initial_wait);
     }
-
-    HostCtx hc = { .vt = vt, .pty = pty };
 
     if (rc == 0 && script_path)
         rc = run_script(&hc, script_path);
@@ -692,5 +998,6 @@ int main(int argc, char *argv[])
     if (pty)
         pty_kill(pty);
     cfr_free(vt);
+    free_clip_entries(&hc);
     return rc;
 }

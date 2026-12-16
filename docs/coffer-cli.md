@@ -69,27 +69,29 @@ output.
 
 ### Options
 
-| Flag                   | Description                                                     |
-| ---------------------- | --------------------------------------------------------------- |
-| `-r`, `--rows ROWS`    | Terminal rows (default: 24)                                     |
-| `-c`, `--cols COLS`    | Terminal columns (default: 80)                                  |
-| `-w`, `--wait SEC`     | Initial wait before the script or render (default: 3; decimals) |
-| `-f`, `--script FILE`  | Script file (one command per line, see below)                   |
-| `--feed FILE`          | Feed FILE's bytes to the parser (replay; no child unless `--`)  |
-| `-o`, `--output FILE`  | Save raw PTY output to file                                     |
-| `-s`, `--show-row ROW` | Select a row for the final dump (repeatable, up to 64)          |
-| `-d`, `--cell-data`    | After the final dump, print per-cell detail                     |
-| `-S`, `--style-data`   | After the final dump, print style detail                        |
-| `-k`, `--kbd-data`     | With the final dump, print the kitty keyboard protocol state    |
-| `-q`, `--quiet`        | With `-s`, print only the selected rows                         |
-| `--env KEY=VALUE`      | Set a child env var (repeatable, up to 64)                      |
-| `--conpty MODE`        | Windows backend: `auto` (default), `bundled`, or `system`       |
-| `--conpty-dir DIR`     | Directory containing `conpty.dll` + `OpenConsole.exe`           |
-| `--conpty-info`        | Print the selected ConPTY backend/version and exit              |
-| `-v`, `--verbose`      | Log the PTY backend, command line and diagnostics               |
-| `-V`, `--version`      | Print the version (`coffer VERSION`) and exit                   |
-| `-h`, `--help`         | Show help (options and script commands) and exit                |
-| `--help-spec`          | Emit machine-readable flag + command listing and exit           |
+| Flag                            | Description                                                           |
+| ------------------------------- | --------------------------------------------------------------------- |
+| `-r`, `--rows ROWS`             | Terminal rows (default: 24)                                           |
+| `-c`, `--cols COLS`             | Terminal columns (default: 80)                                        |
+| `-w`, `--wait SEC`              | Initial wait before the script or render (default: 3; decimals)       |
+| `-f`, `--script FILE`           | Script file (one command per line, see below)                         |
+| `--feed FILE`                   | Feed FILE's bytes to the parser (replay; no child unless `--`)        |
+| `-o`, `--output FILE`           | Save raw PTY output to file                                           |
+| `-s`, `--show-row ROW`          | Select a row for the final dump (repeatable, up to 64)                |
+| `-d`, `--cell-data`             | After the final dump, print per-cell detail                           |
+| `-S`, `--style-data`            | After the final dump, print style detail                              |
+| `-k`, `--kbd-data`              | With the final dump, print the kitty keyboard protocol state          |
+| `-q`, `--quiet`                 | With `-s`, print only the selected rows                               |
+| `--env KEY=VALUE`               | Set a child env var (repeatable, up to 64)                            |
+| `--clipboard MIME=FILE`         | Serve FILE as the OSC 5522 clipboard type MIME (repeatable, up to 16) |
+| `--clipboard-primary MIME=FILE` | Serve FILE as the primary selection (repeatable, up to 16)            |
+| `--conpty MODE`                 | Windows backend: `auto` (default), `bundled`, or `system`             |
+| `--conpty-dir DIR`              | Directory containing `conpty.dll` + `OpenConsole.exe`                 |
+| `--conpty-info`                 | Print the selected ConPTY backend/version and exit                    |
+| `-v`, `--verbose`               | Log the PTY backend, command line and diagnostics                     |
+| `-V`, `--version`               | Print the version (`coffer VERSION`) and exit                         |
+| `-h`, `--help`                  | Show help (options and script commands) and exit                      |
+| `--help-spec`                   | Emit machine-readable flag + command listing and exit                 |
 
 On Windows, `auto` uses the pinned `Microsoft.Windows.Console.ConPTY`
 bundle when it is installed (or found beside `coffer.exe` / via
@@ -126,6 +128,24 @@ built-in, which is how a test pins a color tier:
 ```sh
 coffer --env COLORTERM= -- my-tui
 ```
+
+### Clipboard host (OSC 5522)
+
+`--clipboard MIME=FILE` serves `FILE` as type `MIME` for the OSC 5522
+clipboard read protocol (repeatable, up to 16 entries); `--clipboard-primary
+MIME=FILE` does the same for the primary selection. Each file is read whole
+at startup, capped at 16 MiB; an unreadable, malformed or oversized entry
+exits with status 2. Without either option the clipboard callbacks are not
+installed and the CLI behaves as before.
+
+The policy is a test tool, not a security boundary: list requests are always
+answered, while a data request is answered only with the one-time password
+issued by the most recent `paste-event` script command, which consumes it (the
+password is a counter-derived string, not a secret). The script command
+`paste-event [primary]` sends the engine's OSC 5522 paste event (OK, DATA
+carrying the base64 type list, DONE) into the child's tty; a child that has
+enabled `CSI ? 5522 h` can read it, request a type with the password, and
+print the result.
 
 ### Replaying a capture
 
@@ -230,6 +250,7 @@ layer of surrounding single or double quotes.
 | `cursor`                               | Dump cursor state (row, col, visible, blink, shape)                              |
 | `dump-sixel`                           | Dump live images and placements (id, anchor row/col, pixel size)                 |
 | `dump-kbd`                             | Dump kitty keyboard flags and stack depth (the `kbd:` line)                      |
+| `paste-event [primary]`                | Send an OSC 5522 clipboard paste event for the clipboard (or primary selection)  |
 | `quit`                                 | End the script run early (success); the final dump still happens                 |
 | `# comment`                            | Skipped                                                                          |
 
@@ -448,6 +469,7 @@ dump-kbd
 | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 0      | Success; all assertions passed (if any)                                                                                                                       |
 | 1      | An assertion failed, a `wait-for` or `await-exit` timed out, the script could not be read or parsed, an option was invalid, or another runtime error occurred |
+| 2      | A `--clipboard` or `--clipboard-primary` entry could not be loaded (malformed, unreadable, or over 16 MiB)                                                    |
 
 A script that never reaches its `wait-for` needle fails on the timeout
 instead of hanging, so the budgets are the only timing a script states.

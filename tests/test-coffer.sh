@@ -74,7 +74,8 @@ esac
 # (the feature-detection seam downstream drivers use)
 spec=$("$COFFER" --help-spec 2>/dev/null)
 for c in wait wait-for send raw assert-contains assert-not-contains \
-	await-exit assert-exit resize render cursor dump-sixel dump-kbd; do
+	await-exit assert-exit resize render cursor dump-sixel dump-kbd \
+	paste-event; do
 	case "$spec" in
 	*"$(printf 'CMD\t%s' "$c")"*) ;;
 	*) say_fail "--help-spec lacks CMD $c" ;;
@@ -82,7 +83,7 @@ for c in wait wait-for send raw assert-contains assert-not-contains \
 done
 # The options a driver probes for before passing them. --help-spec lists
 # itself, so the same grep finds it.
-for f in --feed --kbd-data --help-spec; do
+for f in --feed --kbd-data --help-spec --clipboard --clipboard-primary; do
 	case "$spec" in
 	*"$(printf 'FLAG\t%s' "$f")"*) ;;
 	*) say_fail "--help-spec lacks FLAG $f" ;;
@@ -353,6 +354,95 @@ EOF
 if ! "$COFFER" -c 40 -r 6 --feed "$tmp/feed.raw" \
         -f "$tmp/feed-emit.script" >/dev/null 2>&1; then
         say_fail "emit/emit-raw failed on a feed-only run"
+fi
+
+# --- 19. OSC 5522 clipboard read side (CLI clipboard host) -----------
+# The CLI serves --clipboard MIME=FILE. A paste-event script command
+# issues a one-time password and emits an OSC 5522 paste event into the
+# child's tty. The child enables ?5522, sends a data read request without
+# the password (EPERM), then reads the EPERM packet and the paste event's
+# OK/DATA/DONE packets in raw mode and prints them escaped (cat -v).
+if command -v stty >/dev/null 2>&1 && command -v dd >/dev/null 2>&1 &&
+	command -v cat >/dev/null 2>&1; then
+	printf 'hello-clip\n' >"$tmp/clip.txt"
+	# Exact reply length: EPERM (31) + OK (44) + DATA (73) + DONE (46),
+	# password cli-otp-1, mime list "text/plain\n".
+	cat >"$tmp/clip-child.sh" <<'EOF'
+#!/bin/sh
+stty raw -echo
+printf '\033[?5522hEVENT-READY\r\n'
+printf '\033]5522;type=read;dGV4dC9wbGFpbg==\033\\'
+dd bs=1 count=194 2>/dev/null | cat -v
+printf '\r\nCHILD-DONE\r\n'
+sleep 0.2
+EOF
+	cat >"$tmp/clip.script" <<'EOF'
+wait-for "EVENT-READY" 5
+paste-event
+wait-for "CHILD-DONE" 5
+assert-contains "type=read:status=OK:pw=Y2xpLW90cC0x"
+assert-contains "type=read:status=DATA:mime=Lg==:pw=Y2xpLW90cC0x;dGV4dC9wbGFpbgo="
+assert-contains "type=read:status=DONE:pw=Y2xpLW90cC0x"
+assert-contains "type=read:status=EPERM"
+EOF
+	out=$("$COFFER" -c 400 -r 10 -w 0 -f "$tmp/clip.script" \
+		--clipboard text/plain="$tmp/clip.txt" \
+		-- sh "$tmp/clip-child.sh" 2>"$tmp/clip.err")
+	if [ $? -ne 0 ]; then
+		say_fail "OSC 5522 clipboard host run failed: $(cat "$tmp/clip.err")"
+	fi
+	case "$out" in
+	*"status=OK:pw=Y2xpLW90cC0x"*) ;;
+	*) say_fail "clipboard paste event missing the OK packet" ;;
+	esac
+	case "$out" in
+	*"status=DATA:mime=Lg==:pw=Y2xpLW90cC0x;dGV4dC9wbGFpbgo="*) ;;
+	*) say_fail "clipboard paste event missing the base64 list payload" ;;
+	esac
+	case "$out" in
+	*"status=DONE:pw=Y2xpLW90cC0x"*) ;;
+	*) say_fail "clipboard paste event missing the DONE packet" ;;
+	esac
+	case "$out" in
+	*"status=EPERM"*) ;;
+	*) say_fail "a data request without the password did not get EPERM" ;;
+	esac
+
+	# The primary selection: --clipboard-primary and `paste-event primary`;
+	# OK carries loc=primary.
+	cat >"$tmp/clip-primary-child.sh" <<'EOF'
+#!/bin/sh
+stty raw -echo
+printf '\033[?5522hPRIMARY-READY\r\n'
+dd bs=1 count=175 2>/dev/null | cat -v
+printf '\r\nPRIMARY-DONE\r\n'
+sleep 0.2
+EOF
+	cat >"$tmp/clip-primary.script" <<'EOF'
+wait-for "PRIMARY-READY" 5
+paste-event primary
+wait-for "PRIMARY-DONE" 5
+assert-contains "status=OK:loc=primary:pw=Y2xpLW90cC0x"
+assert-contains "dGV4dC9wbGFpbgo="
+EOF
+	out=$("$COFFER" -c 400 -r 10 -w 0 -f "$tmp/clip-primary.script" \
+		--clipboard-primary text/plain="$tmp/clip.txt" \
+		-- sh "$tmp/clip-primary-child.sh" 2>"$tmp/clip-primary.err")
+	if [ $? -ne 0 ]; then
+		say_fail "primary clipboard run failed: $(cat "$tmp/clip-primary.err")"
+	fi
+	case "$out" in
+	*"status=OK:loc=primary:pw=Y2xpLW90cC0x"*) ;;
+	*) say_fail "paste-event primary did not set loc=primary" ;;
+	esac
+
+	# An unreadable --clipboard file is a hard error (exit 2).
+	"$COFFER" -c 40 -r 4 --clipboard text/plain="$tmp/no-such-file" \
+		--feed "$tmp/feed.raw" >/dev/null 2>"$tmp/clip-err"
+	rc=$?
+	[ "$rc" -eq 2 ] || say_fail "unreadable --clipboard exited $rc, want 2"
+else
+	echo "SKIP: stty/dd/cat not found; skipping OSC 5522 CLI test" >&2
 fi
 
 if [ "$fail" -ne 0 ]; then
