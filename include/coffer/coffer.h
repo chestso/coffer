@@ -702,6 +702,12 @@ bool cfr_get_mode(const CfrTerm *vt, CfrMode mode);
  * No-op when the mode is already off; touches nothing else (unlike
  * cfr_reset_input_state()). */
 void cfr_sync_output_cancel(CfrTerm *vt);
+/* Send the app a paste event for the clipboard (or the primary selection)
+ * instead of pasting. Returns false and emits nothing when the mode is off,
+ * the feature is not installed, or there is no such clipboard: the host then
+ * pastes as it always did. `password` is the event's one-time password (the
+ * host generated it and will recognise it in clipboard_read_allowed). */
+bool cfr_clipboard_paste_event(CfrTerm *vt, bool primary, const char *password);
 /* True when unified `row` continues the row above it (the row above
  * soft-wrapped into it). Unified coordinates: negative rows are
  * scrollback (-1 = most recent). A join requires both ends of the

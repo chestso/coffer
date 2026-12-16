@@ -765,6 +765,7 @@ void cfr_mode_flag_set(CfrTerm *vt, CfrMode mode, bool on);
 /* Clipboard reads (OSC 5522, read side). Installed iff the host set all
  * four clipboard callbacks. */
 bool cfr_clipboard_installed(const CfrTerm *vt);
+bool cfr_clipboard_osc(CfrTerm *vt, const uint8_t *body, size_t len);
 void cfr_cursor_set_visible(CfrTerm *vt, bool on);
 void cfr_cursor_set_style(CfrTerm *vt, CfrCursorShape shape, bool blink);
 

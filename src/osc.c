@@ -357,6 +357,17 @@ static void osc104_dispatch(CfrTerm *vt, const uint8_t *body, size_t body_len)
         cfr_damage_all(vt);
 }
 
+static void osc_generic(CfrTerm *vt, int code, const uint8_t *body,
+                        size_t body_len)
+{
+    if (!vt->callbacks.osc)
+        return;
+    /* The data is in osc_buf which is uint8_t[]; the callback signature
+     * uses const char* for convenience. NUL-termination is not guaranteed;
+     * len is authoritative. */
+    vt->callbacks.osc(code, (const char *)body, body_len, vt->callback_user);
+}
+
 void cfr_osc_dispatch(CfrTerm *vt, const uint8_t *data, size_t len)
 {
     /* Commit any pending cluster before the OSC is dispatched — the
@@ -405,6 +416,13 @@ void cfr_osc_dispatch(CfrTerm *vt, const uint8_t *data, size_t len)
     case 104:
         osc104_dispatch(vt, body, body_len);
         break;
+    case 5522:
+        /* kitty clipboard protocol, read side. The dispatcher answers or
+         * ignores a `type=read` request; anything else (or a host without
+         * the clipboard callbacks) stays with the generic callback. */
+        if (!cfr_clipboard_osc(vt, body, body_len))
+            osc_generic(vt, code, body, body_len);
+        break;
     case 5555:
         /* OSC 5555 — APC carrier for the system ConPTY fallback.
          *
@@ -419,12 +437,7 @@ void cfr_osc_dispatch(CfrTerm *vt, const uint8_t *data, size_t len)
         cfr_apc_dispatch(vt, body, body_len);
         break;
     default:
-        if (vt->callbacks.osc) {
-            /* The data is in osc_buf which is uint8_t[]; the
-             * callback signature uses const char* for convenience.
-             * NUL-termination is not guaranteed; len is authoritative. */
-            vt->callbacks.osc(code, (const char *)body, body_len, vt->callback_user);
-        }
+        osc_generic(vt, code, body, body_len);
         break;
     }
 }
