@@ -4,7 +4,10 @@
  * Implements Paul Williams' state machine for VT500 series escape
  * sequences (https://vt100.net/emu/dec_ansi_parser) plus Bjoern
  * Hoehrmann's table-driven UTF-8 decoder for printable bytes in the
- * GROUND state.
+ * GROUND state. Ill-formed and aborted UTF-8 sequences are replaced per
+ * Unicode's substitution of maximal subparts: one U+FFFD per maximal
+ * ill-formed subsequence, and a byte that cannot continue a pending
+ * sequence is processed afresh after the replacement.
  *
  * The state machine is implemented as a per-state switch. Anywhere
  * transitions (0x18, 0x1A, 0x1B, ESC variants, 0x80-0x9F C1 controls)
@@ -553,9 +556,48 @@ static bool anywhere_transition(CfrTerm *vt, uint8_t b)
     return false;
 }
 
-static void state_ground(CfrTerm *vt, uint8_t b)
+/* The pending prefix is a maximal ill-formed subsequence: print one U+FFFD
+ * for it and reset the decoder. */
+static void utf8_replace_partial(CfrTerm *vt)
 {
     CfrParser *p = &vt->parser;
+    p->utf8_state = UTF8_ACCEPT;
+    p->utf8_codepoint = 0;
+    cfr_print_codepoint(vt, 0xFFFDu);
+}
+
+/* Decode one byte in GROUND per Unicode's substitution of maximal subparts:
+ * a byte that cannot continue the pending sequence ends it with one U+FFFD
+ * and is then processed from the accept state. A continuation byte rejected
+ * in context ends the consumed prefix with one U+FFFD and is retried from
+ * accept, so E1 E1 80 80 yields U+FFFD followed by U+1000 rather than
+ * swallowing the second lead. */
+static void utf8_feed_ground(CfrTerm *vt, uint8_t b)
+{
+    CfrParser *p = &vt->parser;
+    if (p->utf8_state != UTF8_ACCEPT && (b & 0xC0u) != 0x80u)
+        utf8_replace_partial(vt);
+
+    for (;;) {
+        uint32_t before = p->utf8_state;
+        uint32_t st = utf8_decode(&p->utf8_state, &p->utf8_codepoint, b);
+        if (st == UTF8_ACCEPT) {
+            cfr_print_codepoint(vt, p->utf8_codepoint);
+            return;
+        }
+        if (st != UTF8_REJECT)
+            return; /* waiting for continuation bytes */
+        if (before == UTF8_ACCEPT) {
+            /* A stray continuation byte or invalid lead on its own. */
+            utf8_replace_partial(vt);
+            return;
+        }
+        utf8_replace_partial(vt);
+    }
+}
+
+static void state_ground(CfrTerm *vt, uint8_t b)
+{
     if (b < 0x20) {
         cfr_execute_c0(vt, b);
         return;
@@ -566,19 +608,10 @@ static void state_ground(CfrTerm *vt, uint8_t b)
     }
     /* UTF-8 decode for 0x20..0x7e ASCII and 0xC0+ multibyte leads. */
     if (b < 0x80) {
-        p->utf8_state = UTF8_ACCEPT;
         cfr_print_codepoint(vt, (uint32_t)b);
         return;
     }
-    uint32_t st = utf8_decode(&p->utf8_state, &p->utf8_codepoint, b);
-    if (st == UTF8_ACCEPT) {
-        cfr_print_codepoint(vt, p->utf8_codepoint);
-    } else if (st == UTF8_REJECT) {
-        /* Replacement character. */
-        p->utf8_state = UTF8_ACCEPT;
-        cfr_print_codepoint(vt, 0xfffd);
-    }
-    /* Otherwise still waiting for continuation bytes. */
+    utf8_feed_ground(vt, b);
 }
 
 static void state_escape(CfrTerm *vt, uint8_t b)
@@ -984,6 +1017,14 @@ void cfr_parser_feed(CfrTerm *vt, const uint8_t *bytes, size_t len)
             continue;
         }
 
+        /* A pending UTF-8 prefix only lives in GROUND. Any byte that cannot
+         * continue it ends the maximal ill-formed prefix with one U+FFFD
+         * before that byte is handled (it may be a control, ESC, a new
+         * lead or printable ASCII). */
+        if (p->state == CFR_STATE_GROUND && p->utf8_state != UTF8_ACCEPT &&
+            (b & 0xC0u) != 0x80u)
+            utf8_replace_partial(vt);
+
         if (anywhere_transition(vt, b))
             continue;
 
@@ -1005,7 +1046,6 @@ void cfr_parser_feed(CfrTerm *vt, const uint8_t *bytes, size_t len)
                  * precondition failed and the byte goes per-codepoint. */
                 size_t run = cfr_print_ascii_run(vt, bytes + i, len - i);
                 if (run > 0) {
-                    p->utf8_state = UTF8_ACCEPT;
                     i += run - 1; /* the loop increment adds the last one */
                     break;
                 }

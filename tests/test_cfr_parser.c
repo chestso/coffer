@@ -895,6 +895,131 @@ static void test_utf8_replacement(void)
     cfr_free(vt);
 }
 
+static void test_utf8_aborted_by_ascii(void)
+{
+    CfrTerm *vt = make_term(24, 80);
+    static const uint8_t bytes[] = { 0xE1, 0x80, 'A' };
+    cfr_input_write(vt, bytes, sizeof(bytes));
+    ASSERT_EQ(cfr_get_cell(vt, 0, 0)->cp, 0xFFFDu);
+    ASSERT_EQ(cfr_get_cell(vt, 0, 1)->cp, (uint32_t)'A');
+    cfr_free(vt);
+}
+
+static void test_utf8_aborted_by_controls(void)
+{
+    CfrTerm *vt = make_term(4, 80);
+    /* CR/LF inside a partial aborts it; the trailing byte is a new error. */
+    static const uint8_t crlf[] = { 0xE1, 0x80, '\r', '\n', 0x80 };
+    cfr_input_write(vt, crlf, sizeof(crlf));
+    ASSERT_EQ(cfr_get_cell(vt, 0, 0)->cp, 0xFFFDu);
+    ASSERT_EQ(cfr_get_cell(vt, 1, 0)->cp, 0xFFFDu);
+    cfr_free(vt);
+
+    /* TAB ends the prefix before moving the cursor; no sequence stitches. */
+    vt = make_term(2, 20);
+    static const uint8_t tab[] = { 0xE1, 0x80, '\t', 0x80 };
+    cfr_input_write(vt, tab, sizeof(tab));
+    ASSERT_EQ(cfr_get_cell(vt, 0, 0)->cp, 0xFFFDu);
+    ASSERT_EQ(cfr_get_cell(vt, 0, 8)->cp, 0xFFFDu);
+    cfr_free(vt);
+
+    /* BEL fires after the replacement; DEL is ignored, CAN cancels. */
+    vt = make_term(2, 20);
+    g_bell_count = 0;
+    static const uint8_t bel[] = { 0xE1, 0x80, 0x07, 'A' };
+    cfr_input_write(vt, bel, sizeof(bel));
+    ASSERT_EQ(g_bell_count, 1);
+    ASSERT_EQ(cfr_get_cell(vt, 0, 0)->cp, 0xFFFDu);
+    ASSERT_EQ(cfr_get_cell(vt, 0, 1)->cp, (uint32_t)'A');
+    cfr_free(vt);
+
+    vt = make_term(2, 20);
+    static const uint8_t del[] = { 0xE1, 0x80, 0x7F, 'A' };
+    cfr_input_write(vt, del, sizeof(del));
+    ASSERT_EQ(cfr_get_cell(vt, 0, 0)->cp, 0xFFFDu);
+    ASSERT_EQ(cfr_get_cell(vt, 0, 1)->cp, (uint32_t)'A');
+    cfr_free(vt);
+
+    vt = make_term(2, 20);
+    static const uint8_t can[] = { 0xE1, 0x80, 0x18, 'A' };
+    cfr_input_write(vt, can, sizeof(can));
+    ASSERT_EQ(cfr_get_cell(vt, 0, 0)->cp, 0xFFFDu);
+    ASSERT_EQ(cfr_get_cell(vt, 0, 1)->cp, (uint32_t)'A');
+    cfr_free(vt);
+}
+
+static void test_utf8_aborted_by_escape(void)
+{
+    CfrTerm *vt = make_term(2, 20);
+    static const uint8_t bytes[] = { 0xE1, 0x80, 0x1B, '[', '1', 'm', 'X' };
+    cfr_input_write(vt, bytes, sizeof(bytes));
+    ASSERT_EQ(cfr_get_cell(vt, 0, 0)->cp, 0xFFFDu);
+    ASSERT_EQ(cfr_get_cell(vt, 0, 1)->cp, (uint32_t)'X');
+    const CfrStyle *s = cfr_cell_style(vt, 0, 1);
+    ASSERT_NOT_NULL(s);
+    ASSERT_TRUE((s->attrs & CFR_ATTR_BOLD) != 0);
+    cfr_free(vt);
+}
+
+static void test_utf8_invalid_continuation_restarts(void)
+{
+    CfrTerm *vt = make_term(4, 80);
+    /* The second E1 starts afresh: U+FFFD then U+1000. */
+    static const uint8_t reprocess[] = { 0xE1, 0xE1, 0x80, 0x80 };
+    cfr_input_write(vt, reprocess, sizeof(reprocess));
+    ASSERT_EQ(cfr_get_cell(vt, 0, 0)->cp, 0xFFFDu);
+    ASSERT_EQ(cfr_get_cell(vt, 0, 1)->cp, 0x1000u);
+    cfr_free(vt);
+
+    /* A new lead after a broken prefix is decoded, not swallowed. */
+    vt = make_term(4, 80);
+    static const uint8_t newlead[] = { 0xE1, 0x80, 0xC3, 0xA9 };
+    cfr_input_write(vt, newlead, sizeof(newlead));
+    ASSERT_EQ(cfr_get_cell(vt, 0, 0)->cp, 0xFFFDu);
+    ASSERT_EQ(cfr_get_cell(vt, 0, 1)->cp, 0x00E9u);
+    cfr_free(vt);
+
+    /* E0 80 80: E0 is its own maximal subpart; each 80 follows. */
+    vt = make_term(4, 80);
+    static const uint8_t context[] = { 0xE0, 0x80, 0x80, 'A' };
+    cfr_input_write(vt, context, sizeof(context));
+    ASSERT_EQ(cfr_get_cell(vt, 0, 0)->cp, 0xFFFDu);
+    ASSERT_EQ(cfr_get_cell(vt, 0, 1)->cp, 0xFFFDu);
+    ASSERT_EQ(cfr_get_cell(vt, 0, 2)->cp, 0xFFFDu);
+    ASSERT_EQ(cfr_get_cell(vt, 0, 3)->cp, (uint32_t)'A');
+    cfr_free(vt);
+
+    /* C0 is never a valid lead: the C0 and the stray continuation both
+     * become replacements. */
+    vt = make_term(4, 80);
+    static const uint8_t overlong[] = { 0xC0, 0x80, 'A' };
+    cfr_input_write(vt, overlong, sizeof(overlong));
+    ASSERT_EQ(cfr_get_cell(vt, 0, 0)->cp, 0xFFFDu);
+    ASSERT_EQ(cfr_get_cell(vt, 0, 1)->cp, 0xFFFDu);
+    ASSERT_EQ(cfr_get_cell(vt, 0, 2)->cp, (uint32_t)'A');
+    cfr_free(vt);
+}
+
+static void test_utf8_split_across_writes(void)
+{
+    CfrTerm *vt = make_term(4, 80);
+    static const uint8_t prefix[] = { 0xE1, 0x80 };
+    static const uint8_t rest[] = { 0x80, 'A' };
+    cfr_input_write(vt, prefix, sizeof(prefix));
+    cfr_input_write(vt, rest, sizeof(rest));
+    ASSERT_EQ(cfr_get_cell(vt, 0, 0)->cp, 0x1000u);
+    ASSERT_EQ(cfr_get_cell(vt, 0, 1)->cp, (uint32_t)'A');
+    cfr_free(vt);
+
+    vt = make_term(4, 80);
+    static const uint8_t letter[] = { 'A' };
+    cfr_input_write(vt, prefix, sizeof(prefix));
+    cfr_input_write(vt, letter, sizeof(letter));
+    ASSERT_EQ(cfr_get_cell(vt, 0, 0)->cp, 0xFFFDu);
+    ASSERT_EQ(cfr_get_cell(vt, 0, 1)->cp, (uint32_t)'A');
+    cfr_free(vt);
+}
+
 static void test_csi_sgr_reset(void)
 {
     CfrTerm *vt = make_term(24, 80);
@@ -2518,6 +2643,11 @@ int main(int argc, char *argv[])
     RUN_TEST(test_set_color_callback);
     RUN_TEST(test_utf8_basic);
     RUN_TEST(test_utf8_replacement);
+    RUN_TEST(test_utf8_aborted_by_ascii);
+    RUN_TEST(test_utf8_aborted_by_controls);
+    RUN_TEST(test_utf8_aborted_by_escape);
+    RUN_TEST(test_utf8_invalid_continuation_restarts);
+    RUN_TEST(test_utf8_split_across_writes);
     RUN_TEST(test_osc8_marks_cell);
     RUN_TEST(test_osc8_empty_uri_unlinks);
     RUN_TEST(test_osc8_uri_roundtrip);

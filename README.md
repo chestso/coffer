@@ -19,6 +19,11 @@ compositing. See the portty README for renderer-side details.
   modes, scrolling regions, charsets (incl. DEC special graphics line
   drawing), origin mode, tab-stop manipulation (TBC) and tab navigation
   (HT, CHT, CBT).
+- **UTF-8 decoding** — malformed and aborted byte sequences are replaced per
+  Unicode's substitution of maximal subparts: one U+FFFD per maximal
+  ill-formed subsequence, including prefixes aborted by printable ASCII, C0
+  controls, DEL, ESC or a new lead byte, so bytes never stitch across a
+  control boundary; valid sequences are unchanged.
 - **UAX-aware grid** — Unicode #11 East Asian Width and #29 grapheme
   cluster widths computed at insertion time and stored on each cell.
   ZWJ sequences, regional indicators, skin-tone modifiers, and VS16

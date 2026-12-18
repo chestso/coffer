@@ -445,6 +445,27 @@ else
 	echo "SKIP: stty/dd/cat not found; skipping OSC 5522 CLI test" >&2
 fi
 
+# --- 20. aborted UTF-8 partials emit U+FFFD -------------------------
+# A printable ASCII byte ends a pending sequence with one replacement, and
+# an invalid continuation never swallows the next valid lead.
+cat >"$tmp/utf8-partial.script" <<'EOF'
+emit-raw e1 80 41
+assert-contains "�A"
+EOF
+if ! "$COFFER" -c 40 -r 6 --feed "$tmp/feed.raw" \
+        -f "$tmp/utf8-partial.script" >/dev/null 2>&1; then
+        say_fail "aborted UTF-8 partial was not replaced with U+FFFD"
+fi
+
+cat >"$tmp/utf8-reprocess.script" <<'EOF'
+emit-raw e1 e1 80 80
+assert-contains "�က"
+EOF
+if ! "$COFFER" -c 40 -r 6 --feed "$tmp/feed.raw" \
+        -f "$tmp/utf8-reprocess.script" >/dev/null 2>&1; then
+        say_fail "invalid continuation swallowed the following valid lead"
+fi
+
 if [ "$fail" -ne 0 ]; then
 	echo "test-coffer.sh: $fail failure(s)" >&2
 	exit 1
