@@ -25,7 +25,12 @@
 /* Time                                                               */
 /* ------------------------------------------------------------------ */
 
-static double now_sec(void)
+/* Monotonic clock in nanoseconds. Deadlines are kept as integer
+ * nanoseconds, not double seconds: a double "seconds since boot" loses
+ * sub-microsecond precision once the host is up for days, and then
+ * `(now + duration) - now` can round above the requested duration, so
+ * a `wait 5` deadline asked for 5001 ms. */
+static uint64_t now_ns(void)
 {
 #ifdef _WIN32
     static LARGE_INTEGER freq;
@@ -36,12 +41,26 @@ static double now_sec(void)
     }
     LARGE_INTEGER count;
     QueryPerformanceCounter(&count);
-    return (double)count.QuadPart / (double)freq.QuadPart;
+    uint64_t f = (uint64_t)freq.QuadPart;
+    uint64_t c = (uint64_t)count.QuadPart;
+    return (c / f) * 1000000000ull + ((c % f) * 1000000000ull) / f;
 #else
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
 #endif
+}
+
+/* A command duration in seconds as whole nanoseconds, saturating far
+ * below UINT64_MAX so adding it to the current time cannot wrap and
+ * the double-to-integer conversion stays well defined. */
+static uint64_t seconds_to_ns(double seconds)
+{
+    if (!(seconds > 0))
+        return 0;
+    if (seconds >= 1e9)
+        return 1000000000000000000ull; /* ~31 years */
+    return (uint64_t)(seconds * 1e9 + 0.5);
 }
 
 /* ------------------------------------------------------------------ */
@@ -53,7 +72,8 @@ struct CfrScriptRun
     const CfrScript *script; /* not owned */
     CfrScriptHost host;
     size_t index;
-    double deadline; /* armed wait deadline (monotonic seconds) */
+    uint64_t deadline_ns; /* armed wait deadline (monotonic nanoseconds) */
+    uint64_t arm_ns;      /* when the current wait was armed */
     bool deadline_armed;
     int exit_status; /* recorded by await-exit */
     bool have_exit_status;
@@ -107,13 +127,14 @@ static FILE *run_out(CfrScriptRun *run)
 /* ------------------------------------------------------------------ */
 
 /* Arm (once) and return the current command's deadline. */
-static double run_deadline(CfrScriptRun *run, const CfrScriptCmd *cmd)
+static uint64_t run_deadline(CfrScriptRun *run, const CfrScriptCmd *cmd)
 {
     if (!run->deadline_armed) {
-        run->deadline = now_sec() + cmd->seconds;
+        run->arm_ns = now_ns();
+        run->deadline_ns = run->arm_ns + seconds_to_ns(cmd->seconds);
         run->deadline_armed = true;
     }
-    return run->deadline;
+    return run->deadline_ns;
 }
 
 static void run_advance(CfrScriptRun *run)
@@ -132,14 +153,15 @@ uint32_t cfr_script_wait_ms(CfrScriptRun *run)
         cmd->type != CFR_CMD_AWAIT_EXIT)
         return UINT32_MAX;
 
-    double remaining = run_deadline(run, cmd) - now_sec();
-    if (remaining <= 0)
+    uint64_t deadline = run_deadline(run, cmd);
+    uint64_t now = now_ns();
+    if (now >= deadline)
         return 0;
-    double ms = remaining * 1000.0;
-    uint32_t rounded = (uint32_t)ms;
-    if ((double)rounded < ms)
-        rounded++; /* ceil so we never wake before the deadline */
-    return rounded == 0 ? 1 : rounded;
+    /* Ceil so we never wake before the deadline. */
+    uint64_t ms = (deadline - now + 999999ull) / 1000000ull;
+    if (ms >= UINT32_MAX)
+        ms = UINT32_MAX - 1; /* UINT32_MAX means "not waiting" */
+    return ms == 0 ? 1 : (uint32_t)ms;
 }
 
 /* ------------------------------------------------------------------ */
@@ -390,7 +412,7 @@ CfrScriptStatus cfr_script_step(CfrScriptRun *run)
 
     switch (cmd->type) {
     case CFR_CMD_WAIT:
-        if (now_sec() >= run_deadline(run, cmd))
+        if (now_ns() >= run_deadline(run, cmd))
             run_advance(run);
         break;
 
@@ -401,8 +423,8 @@ CfrScriptStatus cfr_script_step(CfrScriptRun *run)
         int row = 0;
         if (cfr_find_text(run->host.term, cmd->text, cmd->line_end,
                           &row)) {
-            double deadline = run_deadline(run, cmd);
-            double elapsed = cmd->seconds - (deadline - now_sec());
+            run_deadline(run, cmd);
+            double elapsed = (double)(now_ns() - run->arm_ns) / 1e9;
             if (row < 0)
                 run_log(run, cmd->line,
                         "wait-for \"%s\": found at scrollback row %d "
@@ -413,7 +435,7 @@ CfrScriptStatus cfr_script_step(CfrScriptRun *run)
                         "wait-for \"%s\": found at row %d after %.1fs",
                         cmd->text, row, elapsed);
             run_advance(run);
-        } else if (now_sec() >= run_deadline(run, cmd)) {
+        } else if (now_ns() >= run_deadline(run, cmd)) {
             run_log(run, cmd->line,
                     "FAIL: wait-for \"%s\": TIMEOUT after %.1fs",
                     cmd->text, cmd->seconds);
@@ -518,16 +540,16 @@ CfrScriptStatus cfr_script_step(CfrScriptRun *run)
         if (r == 1) {
             run->exit_status = st;
             run->have_exit_status = true;
-            double deadline = run_deadline(run, cmd);
+            run_deadline(run, cmd);
             run_log(run, cmd->line,
                     "await-exit: child exited with %d after %.1fs", st,
-                    cmd->seconds - (deadline - now_sec()));
+                    (double)(now_ns() - run->arm_ns) / 1e9);
             run_advance(run);
         } else if (r < 0) {
             run_log(run, cmd->line,
                     "FAIL: await-exit: cannot query the child");
             run->status = CFR_SCRIPT_FAILED;
-        } else if (now_sec() >= run_deadline(run, cmd)) {
+        } else if (now_ns() >= run_deadline(run, cmd)) {
             run_log(run, cmd->line, "FAIL: await-exit: TIMEOUT after %.1fs",
                     cmd->seconds);
             run->status = CFR_SCRIPT_FAILED;
