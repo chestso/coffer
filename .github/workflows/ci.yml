@@ -107,7 +107,7 @@ jobs:
             git
 
       - name: Cache ConPTY bundle
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: data/conpty
           key: conpty-${{ hashFiles('data/conpty/conpty.lock') }}
@@ -180,7 +180,7 @@ jobs:
             git
 
       - name: Cache ConPTY bundle
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: data/conpty
           key: conpty-${{ hashFiles('data/conpty/conpty.lock') }}
@@ -250,7 +250,7 @@ jobs:
             autoconf automake libtool make pkg-config unzip
 
       - name: Cache ConPTY bundle
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: data/conpty
           key: conpty-${{ hashFiles('data/conpty/conpty.lock') }}
