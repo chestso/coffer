@@ -387,7 +387,7 @@ static void test_sgr_red(void)
 static void test_tput_cursor(void)
 {
     /* tput cup 5 10 then echo X — we expect 'X' near row 5 col 10.
-     * This tests that coffer-vty-256color terminfo entry resolves
+     * This tests that coffer-256color terminfo entry resolves
      * correctly and produces a valid cursor positioning sequence. */
 #ifdef _WIN32
     /* tput is not available on Windows; skip. */
@@ -410,6 +410,53 @@ static void test_tput_cursor(void)
         }
     }
     ASSERT_TRUE(found >= 0);
+    cfr_free(vt);
+    pty_destroy(pty);
+#endif
+}
+
+static void test_terminfo_direct_color(void)
+{
+    /* The terminfo setaf/setab entries must cover both the indexed
+     * palette and direct 24-bit color: 196 is a 256-color palette
+     * index, 65280 is packed RGB 0x00FF00, and 16744448 is 0xFF8000. */
+#ifdef _WIN32
+    printf("    (skipping on Windows: needs tput)\n");
+    return;
+#else
+    PtyContext *pty = NULL;
+    CfrTerm *vt = run_cmd("tput setaf 196; tput setab 65280; printf X; "
+                          "tput sgr0; tput setaf 16744448; printf Y",
+                          24, 80, 2000, &pty);
+    ASSERT_NOT_NULL(vt);
+    int x_row = -1, x_col = -1;
+    int y_row = -1, y_col = -1;
+    for (int r = 0; r < 24; ++r) {
+        for (int c = 0; c < 80; ++c) {
+            const CfrCell *cell = cfr_get_cell(vt, r, c);
+            if (!cell)
+                continue;
+            if (cell->cp == (uint32_t)'X') {
+                x_row = r;
+                x_col = c;
+            } else if (cell->cp == (uint32_t)'Y') {
+                y_row = r;
+                y_col = c;
+            }
+        }
+    }
+    ASSERT_TRUE(x_row >= 0);
+    ASSERT_TRUE(y_row >= 0);
+    const CfrStyle *xs = cfr_cell_style(vt, x_row, x_col);
+    ASSERT_NOT_NULL(xs);
+    ASSERT_EQ(xs->fg.kind, CFR_COLOR_KIND_INDEXED);
+    ASSERT_EQ(xs->fg.index, 196);
+    ASSERT_EQ(xs->bg.kind, CFR_COLOR_KIND_RGB);
+    ASSERT_EQ(xs->bg.rgb, 0x00FF00u);
+    const CfrStyle *ys = cfr_cell_style(vt, y_row, y_col);
+    ASSERT_NOT_NULL(ys);
+    ASSERT_EQ(ys->fg.kind, CFR_COLOR_KIND_RGB);
+    ASSERT_EQ(ys->fg.rgb, 0xFF8000u);
     cfr_free(vt);
     pty_destroy(pty);
 #endif
@@ -1062,6 +1109,7 @@ int main(int argc, char *argv[])
     RUN_TEST(test_echo_hello);
     RUN_TEST(test_sgr_red);
     RUN_TEST(test_tput_cursor);
+    RUN_TEST(test_terminfo_direct_color);
     RUN_TEST(test_terminfo_smcup_rmcup);
     RUN_TEST(test_zwj_family_full);
     RUN_TEST(test_cjk_echo);

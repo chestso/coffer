@@ -248,7 +248,7 @@ PtyCtx *pty_spawn(int rows, int cols, char *const argv[], char *const env[],
 /* Test-harness entry point: same PTY, test-profile environment. */
 PtyContext *pty_create(int rows, int cols, char *const argv[])
 {
-    return spawn_pty(rows, cols, argv, NULL, 0, "coffer-vty-256color", 1);
+    return spawn_pty(rows, cols, argv, NULL, 0, "coffer-256color", 1);
 }
 
 void pty_kill(PtyCtx *p)

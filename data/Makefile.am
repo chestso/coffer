@@ -27,7 +27,6 @@ install-data-local:
 
 uninstall-local:
 	rm -f $(DESTDIR)$(datadir)/terminfo/c/coffer-256color
-	rm -f $(DESTDIR)$(datadir)/terminfo/c/coffer-vty-256color
 	rm -f $(DESTDIR)$(datadir)/terminfo/c/coffer
 endif
 
@@ -39,6 +38,5 @@ install-data-local:
 
 uninstall-local:
 	rm -f $(DESTDIR)$(datadir)/terminfo/c/coffer-256color
-	rm -f $(DESTDIR)$(datadir)/terminfo/c/coffer-vty-256color
 	rm -f $(DESTDIR)$(datadir)/terminfo/c/coffer
 endif

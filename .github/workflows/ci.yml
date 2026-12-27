@@ -33,7 +33,7 @@ jobs:
           mkdir build && cd build
           ../configure
           make -j"$(nproc)"
-          # Compile terminfo so PTY tests can resolve coffer-vty-256color
+          # Compile terminfo so PTY tests can resolve coffer-256color
           tic -x -o "${PWD}/terminfo" ../data/coffer.ti
 
       - name: Run tests
@@ -68,7 +68,7 @@ jobs:
           mkdir build && cd build
           ../configure
           make -j"$(sysctl -n hw.ncpu)"
-          # Compile terminfo so PTY tests can resolve coffer-vty-256color
+          # Compile terminfo so PTY tests can resolve coffer-256color
           tic -x -o "${PWD}/terminfo" ../data/coffer.ti
 
       - name: Run tests
@@ -116,7 +116,7 @@ jobs:
         shell: msys2 {0}
         run: |
           ./scripts/build-ucrt64.sh --no-check
-          # Compile terminfo so PTY tests can resolve coffer-vty-256color
+          # Compile terminfo so PTY tests can resolve coffer-256color
           tic -x -o "${PWD}/build/terminfo" data/coffer.ti
 
       - name: Verify bundled ConPTY
@@ -190,7 +190,7 @@ jobs:
         run: |
           export COFFER_MSYS2_ENV=CLANGARM64
           ./scripts/build-ucrt64.sh --no-check
-          # Compile terminfo so PTY tests can resolve coffer-vty-256color
+          # Compile terminfo so PTY tests can resolve coffer-256color
           tic -x -o "${PWD}/build/terminfo" data/coffer.ti
 
       - name: Verify bundled ConPTY
