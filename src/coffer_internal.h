@@ -845,6 +845,27 @@ uint8_t *cfr_image_decode(const uint8_t *data, size_t len, int *w, int *h);
 uint8_t *cfr_zlib_decompress(CfrTerm *vt, const uint8_t *data, size_t len,
                              size_t *out_len);
 
+/* Streaming base64 decoder state (base64.c). Holds up to three characters
+ * that have not yet formed a four-character group, plus a sticky failure
+ * flag. Callers supply the output buffer and reserve at most
+ * cfr_base64_dec_bound() bytes for the input they are about to feed. */
+typedef struct
+{
+    uint8_t held[4];
+    uint8_t held_n;
+    bool failed;
+} CfrBase64Dec;
+
+void cfr_base64_dec_init(CfrBase64Dec *st);
+/* Decode bytes from `in` into `out` and return the number written. Stops at
+ * the first disallowed character, setting st->failed and leaving the rest of
+ * the input unconsumed. */
+size_t cfr_base64_dec_feed(CfrBase64Dec *st, const uint8_t *in, size_t n,
+                           uint8_t *out);
+/* Upper bound on the bytes cfr_base64_dec_feed() writes for `n` more input
+ * characters: three bytes for every four characters held plus fed. */
+size_t cfr_base64_dec_bound(const CfrBase64Dec *st, size_t n);
+
 /* Base64 decode (base64.c). RFC 4648; strips whitespace. Returns a
  * freshly allocated buffer (the caller's allocator) and sets *out_len,
  * or NULL on error. */

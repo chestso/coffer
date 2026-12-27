@@ -2897,6 +2897,158 @@ static void test_altscreen_delete_is_screen_scoped(void)
     cfr_free(vt);
 }
 
+/* Feed base64 text to the streaming decoder in chunks of `chunk` bytes. */
+static bool decode_chunks(const uint8_t *in, size_t len, size_t chunk,
+                          uint8_t *out, size_t *out_len)
+{
+    CfrBase64Dec st;
+    cfr_base64_dec_init(&st);
+    size_t o = 0;
+    for (size_t pos = 0; pos < len;) {
+        size_t n = len - pos < chunk ? len - pos : chunk;
+        size_t bound = cfr_base64_dec_bound(&st, n);
+        size_t w = cfr_base64_dec_feed(&st, in + pos, n, out + o);
+        if (w > bound)
+            return false;
+        o += w;
+        pos += n;
+        if (st.failed)
+            return false;
+    }
+    *out_len = o;
+    return true;
+}
+
+static void test_base64_decoder_stream_and_split(void)
+{
+    uint8_t src[100];
+    for (int i = 0; i < (int)sizeof(src); i++)
+        src[i] = (uint8_t)(i * 37 + 11);
+    char b64[256];
+    b64_encode(src, sizeof(src), b64);
+    size_t b64_len = strlen(b64);
+    static const size_t chunks[] = { 1, 2, 3, 4, 5, 7, 16, 1000 };
+    for (size_t ci = 0; ci < sizeof(chunks) / sizeof(chunks[0]); ci++) {
+        uint8_t out[128];
+        size_t o = 0;
+        ASSERT_TRUE(decode_chunks((const uint8_t *)b64, b64_len, chunks[ci],
+                                  out, &o));
+        ASSERT_EQ(o, sizeof(src));
+        ASSERT_TRUE(memcmp(out, src, sizeof(src)) == 0);
+    }
+
+    /* The bound tracks held characters as well as new ones. */
+    CfrBase64Dec st;
+    cfr_base64_dec_init(&st);
+    uint8_t out[32];
+    ASSERT_EQ(cfr_base64_dec_bound(&st, 3), 0);
+    ASSERT_EQ(cfr_base64_dec_feed(&st, (const uint8_t *)"Q", 1, out), 0);
+    ASSERT_EQ(cfr_base64_dec_bound(&st, 3), 3);
+    ASSERT_EQ(cfr_base64_dec_feed(&st, (const uint8_t *)"UJD", 3, out), 3);
+    ASSERT_EQ(out[0], 'A');
+    ASSERT_EQ(out[1], 'B');
+    ASSERT_EQ(out[2], 'C');
+}
+
+static void test_base64_decoder_whitespace_and_padding(void)
+{
+    static const struct
+    {
+        const char *in;
+        uint8_t want[8];
+        size_t n;
+    } cases[] = {
+        { "QQ==", { 0x41 }, 1 },
+        { "QUI=", { 0x41, 0x42 }, 2 },
+        { "QUJD", { 0x41, 0x42, 0x43 }, 3 },
+        { "QQ=B", { 0x41, 0x01 }, 2 },
+        { "QUJDQQ=BQUJD",
+          { 0x41, 0x42, 0x43, 0x41, 0x01, 0x41, 0x42, 0x43 },
+          8 },
+        { "QQ==QUJD", { 0x41, 0x41, 0x42, 0x43 }, 4 },
+        { " Q\tU\nJ\rD ", { 0x41, 0x42, 0x43 }, 3 },
+        { "QQ==\nQUJD", { 0x41, 0x41, 0x42, 0x43 }, 4 },
+        { "QQ", { 0 }, 0 },
+        { "QQ=", { 0 }, 0 },
+        { "QUJ", { 0 }, 0 },
+    };
+    for (size_t ci = 0; ci < sizeof(cases) / sizeof(cases[0]); ci++) {
+        const uint8_t *in = (const uint8_t *)cases[ci].in;
+        size_t len = strlen(cases[ci].in);
+        uint8_t out[32];
+        size_t o = 0;
+        ASSERT_TRUE(decode_chunks(in, len, 1, out, &o));
+        ASSERT_EQ(o, cases[ci].n);
+        ASSERT_TRUE(memcmp(out, cases[ci].want, o) == 0);
+
+        CfrTerm *vt = make_term(24, 80);
+        size_t dlen = 99;
+        uint8_t *dec = cfr_base64_decode(vt, cases[ci].in, len, &dlen);
+        ASSERT_NOT_NULL(dec);
+        ASSERT_EQ(dlen, cases[ci].n);
+        ASSERT_TRUE(memcmp(dec, cases[ci].want, dlen) == 0);
+        cfr_dealloc(vt, dec);
+        cfr_free(vt);
+    }
+}
+
+static void test_base64_decoder_invalid(void)
+{
+    uint8_t out[32];
+    size_t o = 0;
+    static const char *bad[] = { "!AAA", "AA!A", "AAAA!AAA", "A===" };
+    for (size_t bi = 0; bi < sizeof(bad) / sizeof(bad[0]); bi++) {
+        ASSERT_FALSE(decode_chunks((const uint8_t *)bad[bi],
+                                   strlen(bad[bi]), 2, out, &o));
+
+        CfrTerm *vt = make_term(24, 80);
+        size_t dlen = 99;
+        uint8_t *dec = cfr_base64_decode(vt, bad[bi], strlen(bad[bi]), &dlen);
+        ASSERT_NULL(dec);
+        cfr_free(vt);
+    }
+
+    /* A failure is sticky and later input produces no output. */
+    CfrBase64Dec st;
+    cfr_base64_dec_init(&st);
+    ASSERT_EQ(cfr_base64_dec_feed(&st, (const uint8_t *)"AA!A", 4, out), 0);
+    ASSERT_TRUE(st.failed);
+    ASSERT_EQ(cfr_base64_dec_feed(&st, (const uint8_t *)"QUJD", 4, out), 0);
+    ASSERT_EQ(cfr_base64_dec_bound(&st, 100), 0);
+
+    /* One to three trailing characters are ignored without error, even
+     * when they are not base64 letters. */
+    ASSERT_TRUE(decode_chunks((const uint8_t *)"AAAA!", 5, 1, out, &o));
+    ASSERT_EQ(o, 3);
+    ASSERT_EQ(out[0], 0);
+    ASSERT_EQ(out[1], 0);
+    ASSERT_EQ(out[2], 0);
+}
+
+static void test_base64_decoder_null_output_holds_input(void)
+{
+    CfrBase64Dec st;
+    cfr_base64_dec_init(&st);
+    uint8_t out[8];
+
+    /* Two characters hold no output, so a NULL output buffer is legal and
+     * the characters must stay pending for the next call. */
+    ASSERT_EQ(cfr_base64_dec_feed(&st, (const uint8_t *)"QU", 2, NULL), 0);
+    ASSERT_FALSE(st.failed);
+    ASSERT_EQ(cfr_base64_dec_bound(&st, 2), 3);
+    ASSERT_EQ(cfr_base64_dec_feed(&st, (const uint8_t *)"JD", 2, out), 3);
+    ASSERT_FALSE(st.failed);
+    ASSERT_EQ(out[0], 'A');
+    ASSERT_EQ(out[1], 'B');
+    ASSERT_EQ(out[2], 'C');
+
+    /* A complete group with no output buffer has something to write, so
+     * it fails rather than silently dropping the bytes. */
+    cfr_base64_dec_init(&st);
+    ASSERT_EQ(cfr_base64_dec_feed(&st, (const uint8_t *)"QUJD", 4, NULL), 0);
+    ASSERT_TRUE(st.failed);
+}
+
 /* --------------------------------------------------------------- */
 /* main                                                           */
 /* --------------------------------------------------------------- */
@@ -2908,6 +3060,10 @@ int main(int argc, char *argv[])
 
     RUN_TEST(test_apc_router_graphics);
     RUN_TEST(test_apc_router_lottie);
+    RUN_TEST(test_base64_decoder_stream_and_split);
+    RUN_TEST(test_base64_decoder_whitespace_and_padding);
+    RUN_TEST(test_base64_decoder_invalid);
+    RUN_TEST(test_base64_decoder_null_output_holds_input);
     RUN_TEST(test_query);
     RUN_TEST(test_query_capabilities);
     RUN_TEST(test_query_quiet);
