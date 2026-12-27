@@ -33,14 +33,17 @@ static const CfrStyle DEFAULT_STYLE = { 0 };
 typedef char cfr_style_color_no_padding[sizeof(CfrStyleColor) == 8 ? 1 : -1];
 typedef char cfr_style_no_padding[sizeof(CfrStyle) == 28 ? 1 : -1];
 
-/* FNV-1a 32-bit. */
-static uint32_t fnv1a(const void *data, size_t len)
+/* Mix the seven 32-bit words of a style. The final xor-shift feeds the
+ * high bits back into the low bits, which the open-addressed index uses. */
+static uint32_t style_hash(const CfrStyle *style)
 {
-    const uint8_t *b = data;
-    uint32_t h = 2166136261u;
-    for (size_t i = 0; i < len; ++i) {
-        h ^= b[i];
-        h *= 16777619u;
+    uint32_t words[7];
+    memcpy(words, style, sizeof(words));
+    uint32_t h = 0x9e3779b9u;
+    for (size_t i = 0; i < sizeof(words) / sizeof(words[0]); ++i) {
+        h ^= words[i];
+        h *= 0x85ebca6bu;
+        h ^= h >> 15;
     }
     return h;
 }
@@ -87,7 +90,7 @@ static bool grow_index(CfrTerm *vt, CfrPage *page)
     /* Re-insert each non-default entry. */
     uint32_t mask = new_cap - 1;
     for (uint32_t e = 1; e < page->styles.count; ++e) {
-        uint32_t h = fnv1a(&page->styles.entries[e], sizeof(CfrStyle));
+        uint32_t h = style_hash(&page->styles.entries[e]);
         uint32_t slot = h & mask;
         while (new_index[slot] != STYLE_INDEX_EMPTY)
             slot = (slot + 1) & mask;
@@ -127,7 +130,13 @@ bool cfr_style_intern(CfrTerm *vt, CfrPage *page, const CfrStyle *style,
     if (!ensure_init(vt, page))
         return false;
 
-    uint32_t hash = fnv1a(style, sizeof(*style));
+    uint32_t last_id = page->styles.last_id;
+    if (memcmp(&page->styles.entries[last_id], style, sizeof(*style)) == 0) {
+        *out_id = last_id;
+        return true;
+    }
+
+    uint32_t hash = style_hash(style);
     uint32_t mask = page->styles.index_capacity - 1;
     uint32_t slot = hash & mask;
 
@@ -143,6 +152,7 @@ bool cfr_style_intern(CfrTerm *vt, CfrPage *page, const CfrStyle *style,
             uint32_t new_id = page->styles.count++;
             page->styles.entries[new_id] = *style;
             page->styles.index[slot] = new_id;
+            page->styles.last_id = new_id;
 
             /* Invariant: a freshly stored entry must reflect the source
              * style. If grow_entries returned a stale or corrupted
@@ -164,6 +174,7 @@ bool cfr_style_intern(CfrTerm *vt, CfrPage *page, const CfrStyle *style,
             return true;
         }
         if (memcmp(&page->styles.entries[entry_idx], style, sizeof(*style)) == 0) {
+            page->styles.last_id = entry_idx;
             *out_id = entry_idx;
             return true;
         }

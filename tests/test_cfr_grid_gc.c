@@ -142,6 +142,22 @@ static void test_styles_stay_bounded(void)
                   (uint32_t)((i & 255) << 16 | ((i >> 8) & 255) << 8 | 7));
     }
     ASSERT_TRUE(vt->grid->styles.count <= table_limit());
+
+    /* The rebuilt page still dedups: repeating the last visible style's
+     * pen into the free row below it must not add an entry, and the cell
+     * keeps that style. */
+    uint32_t before = vt->grid->styles.count;
+    int last_i = line_at(ROWS - 2);
+    Buf more = { 0 };
+    put(&more, "\x1b[38;2;%d;%d;%dmX", last_i & 255, (last_i >> 8) & 255, 7);
+    write_all(vt, more.p, more.len, (size_t)1 << 30);
+    free(more.p);
+    const CfrStyle *prev = cfr_cell_style(vt, ROWS - 2, 0);
+    const CfrStyle *now = cfr_cell_style(vt, ROWS - 1, 0);
+    ASSERT_NOT_NULL(prev);
+    ASSERT_NOT_NULL(now);
+    ASSERT_EQ(now->fg.rgb, prev->fg.rgb);
+    ASSERT_TRUE(vt->grid->styles.count <= before);
     cfr_free(vt);
 }
 

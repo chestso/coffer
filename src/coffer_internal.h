@@ -107,6 +107,7 @@ typedef struct
     uint32_t capacity; /* power of two */
     uint32_t *index;   /* open-addressed: hash slot -> entries[] index */
     uint32_t index_capacity;
+    uint32_t last_id; /* entry id of the most recent lookup or insert */
 } CfrStyleTable;
 
 /* ------------------------------------------------------------------ */

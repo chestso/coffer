@@ -542,6 +542,68 @@ static void test_altscreen_tables_restart_each_session(void)
     cfr_free(vt);
 }
 
+/* Switching screens must leave every main-screen cell with its style and
+ * style id, across repeated alt-screen sessions that grow their own table. */
+static void test_altscreen_keeps_main_styles(void)
+{
+    CfrTerm *vt = make_term(5, 20);
+    for (int row = 0; row < 4; row++) {
+        char seq[64];
+        snprintf(seq, sizeof(seq), "\x1b[%d;1H", row + 1);
+        feed(vt, seq);
+        for (int k = 0; k < 10; k++) {
+            int i = row * 10 + k;
+            snprintf(seq, sizeof(seq), "\x1b[38;2;%d;%d;%dmAB",
+                     1 + (i & 7), 1 + ((i >> 3) & 7), 1 + ((i >> 6) & 7));
+            feed(vt, seq);
+        }
+    }
+
+    uint32_t ids[4][10];
+    uint32_t rgb[4][10];
+    for (int row = 0; row < 4; row++) {
+        for (int k = 0; k < 10; k++) {
+            const CfrCell *c = cfr_get_cell(vt, row, k * 2);
+            const CfrStyle *s = cfr_cell_style(vt, row, k * 2);
+            ASSERT_NOT_NULL(c);
+            ASSERT_NOT_NULL(s);
+            ids[row][k] = c->style_id;
+            rgb[row][k] = s->fg.rgb;
+        }
+    }
+
+    for (int session = 0; session < 2; session++) {
+        feed(vt, "\x1b[?1049h");
+        ASSERT_TRUE(cfr_is_altscreen(vt));
+        for (int row = 0; row < 4; row++) {
+            char seq[64];
+            snprintf(seq, sizeof(seq), "\x1b[%d;1H", row + 1);
+            feed(vt, seq);
+            for (int k = 0; k < 10; k++) {
+                int i = 40 + session * 40 + row * 10 + k;
+                snprintf(seq, sizeof(seq), "\x1b[38;2;%d;%d;%dmAB",
+                         1 + (i & 31), 40 + ((i >> 5) & 31),
+                         session == 0 ? 7 : 9);
+                feed(vt, seq);
+            }
+        }
+        feed(vt, "\x1b[?1049l");
+        ASSERT_FALSE(cfr_is_altscreen(vt));
+
+        for (int row = 0; row < 4; row++) {
+            for (int k = 0; k < 10; k++) {
+                const CfrCell *c = cfr_get_cell(vt, row, k * 2);
+                const CfrStyle *s = cfr_cell_style(vt, row, k * 2);
+                ASSERT_NOT_NULL(c);
+                ASSERT_NOT_NULL(s);
+                ASSERT_EQ(c->style_id, ids[row][k]);
+                ASSERT_EQ(s->fg.rgb, rgb[row][k]);
+            }
+        }
+    }
+    cfr_free(vt);
+}
+
 /* A link left open across the switch lands in the new page's table. */
 static void test_altscreen_open_link_in_fresh_page(void)
 {
@@ -601,6 +663,7 @@ int main(int argc, char *argv[])
     RUN_TEST(test_altscreen_no_mode_restore_on_47);
     RUN_TEST(test_altscreen_restores_cursor_shape);
     RUN_TEST(test_altscreen_tables_restart_each_session);
+    RUN_TEST(test_altscreen_keeps_main_styles);
     RUN_TEST(test_altscreen_open_link_in_fresh_page);
     RUN_TEST(test_altscreen_resize_restores_cursor);
 

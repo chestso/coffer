@@ -1223,6 +1223,98 @@ static void test_style_intern_dedup(void)
     cfr_free(vt);
 }
 
+/* Many similar truecolor styles must keep distinct ids, and lookups after
+ * the entries and index arrays have grown must find the existing ids
+ * instead of inserting duplicates. */
+static void test_style_intern_many_similar_colors(void)
+{
+    enum
+    {
+        COLS = 80,
+        STYLES = 300
+    };
+    CfrTerm *vt = make_term(24, 80);
+    uint32_t ids[STYLES];
+    uint32_t rgb[STYLES];
+    uint8_t seen[STYLES + 1] = { 0 };
+
+    for (int i = 0; i < STYLES; i++) {
+        unsigned r = 1u + (unsigned)(i & 7);
+        unsigned g = 1u + (unsigned)((i >> 3) & 7);
+        unsigned b = 1u + (unsigned)((i >> 6) & 7);
+        char seq[64];
+        snprintf(seq, sizeof(seq), "\x1b[38;2;%u;%u;%umAB", r, g, b);
+        feed(vt, seq);
+
+        int row = (i * 2) / COLS;
+        int col = (i * 2) % COLS;
+        const CfrCell *c0 = cfr_get_cell(vt, row, col);
+        const CfrCell *c1 = cfr_get_cell(vt, row, col + 1);
+        ASSERT_NOT_NULL(c0);
+        ASSERT_NOT_NULL(c1);
+        ids[i] = c0->style_id;
+        rgb[i] = (r << 16) | (g << 8) | b;
+        ASSERT_NEQ(ids[i], 0u);
+        ASSERT_EQ(c1->style_id, ids[i]);
+        ASSERT_TRUE(ids[i] <= STYLES);
+        ASSERT_FALSE(seen[ids[i]]);
+        seen[ids[i]] = 1;
+
+        const CfrStyle *s = cfr_cell_style(vt, row, col);
+        ASSERT_NOT_NULL(s);
+        ASSERT_EQ(s->fg.kind, CFR_COLOR_KIND_RGB);
+        ASSERT_EQ(s->fg.rgb, rgb[i]);
+    }
+    ASSERT_EQ(vt->grid->styles.count, (uint32_t)(STYLES + 1));
+
+    /* Every style in the grown table still resolves to its own colors. */
+    for (int i = 0; i < STYLES; i++) {
+        int row = (i * 2) / COLS;
+        int col = (i * 2) % COLS;
+        const CfrStyle *s = cfr_cell_style(vt, row, col);
+        ASSERT_NOT_NULL(s);
+        ASSERT_EQ(s->fg.rgb, rgb[i]);
+    }
+
+    /* Re-interning a style after its last-id slot moved finds the original
+     * id; the last style is a last-id hit, the second-to-last a hash lookup
+     * after that cache miss. */
+    uint32_t count = vt->grid->styles.count;
+    char seq[64];
+    snprintf(seq, sizeof(seq), "\x1b[38;2;1;1;1mA");
+    feed(vt, seq);
+    const CfrCell *c = cfr_get_cell(vt, (unsigned)(STYLES * 2) / COLS,
+                                    (unsigned)(STYLES * 2) % COLS);
+    ASSERT_NOT_NULL(c);
+    ASSERT_EQ(c->style_id, ids[0]);
+    ASSERT_EQ(vt->grid->styles.count, count);
+
+    unsigned lr = 1u + (unsigned)((STYLES - 1) & 7);
+    unsigned lg = 1u + (unsigned)(((STYLES - 1) >> 3) & 7);
+    unsigned lb = 1u + (unsigned)(((STYLES - 1) >> 6) & 7);
+    snprintf(seq, sizeof(seq), "\x1b[38;2;%u;%u;%umA", lr, lg, lb);
+    feed(vt, seq);
+    c = cfr_get_cell(vt, (unsigned)(STYLES * 2 + 1) / COLS,
+                     (unsigned)(STYLES * 2 + 1) % COLS);
+    ASSERT_NOT_NULL(c);
+    ASSERT_EQ(c->style_id, ids[STYLES - 1]);
+    ASSERT_EQ(vt->grid->styles.count, count);
+
+    int prev = STYLES - 2;
+    unsigned pr = 1u + (unsigned)(prev & 7);
+    unsigned pg = 1u + (unsigned)((prev >> 3) & 7);
+    unsigned pb = 1u + (unsigned)((prev >> 6) & 7);
+    snprintf(seq, sizeof(seq), "\x1b[38;2;%u;%u;%umA", pr, pg, pb);
+    feed(vt, seq);
+    c = cfr_get_cell(vt, (unsigned)(STYLES * 2 + 2) / COLS,
+                     (unsigned)(STYLES * 2 + 2) % COLS);
+    ASSERT_NOT_NULL(c);
+    ASSERT_EQ(c->style_id, ids[prev]);
+    ASSERT_EQ(vt->grid->styles.count, count);
+
+    cfr_free(vt);
+}
+
 static void test_grapheme_arena_dedup(void)
 {
     /* Direct-call the arena rather than going through the parser —
@@ -2835,6 +2927,7 @@ int main(int argc, char *argv[])
     RUN_TEST(test_csi_sgr_reset);
     RUN_TEST(test_bel);
     RUN_TEST(test_style_intern_dedup);
+    RUN_TEST(test_style_intern_many_similar_colors);
     RUN_TEST(test_grapheme_arena_dedup);
     RUN_TEST(test_width_cjk);
     RUN_TEST(test_width_emoji);
