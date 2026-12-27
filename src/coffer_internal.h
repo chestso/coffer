@@ -238,16 +238,12 @@ typedef struct
     /* UTF-8 decoder state (Bjoern Hoehrmann) */
     uint32_t utf8_state;
     uint32_t utf8_codepoint;
-    /* OSC accumulator (grows for large inline-image payloads) */
-    uint8_t *osc_buf;
-    uint32_t osc_len;
-    uint32_t osc_cap;
-    bool osc_truncated;
-    /* APC accumulator (kitty graphics / lottie — grows similarly) */
-    uint8_t *apc_buf;
-    uint32_t apc_len;
-    uint32_t apc_cap;
-    bool apc_truncated;
+    /* OSC/APC accumulator: only one string is open at a time, so both
+     * share one buffer (grows for large inline-image payloads). */
+    uint8_t *str_buf;
+    uint32_t str_len;
+    uint32_t str_cap;
+    bool str_truncated;
     /* DCS streaming state — passthrough emits chunks via callback */
     bool dcs_initial_sent;
     bool dcs_is_sixel;                           /* current DCS is a sixel (final byte 'q') — handled internally */

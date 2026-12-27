@@ -3,7 +3,7 @@
  * The previous probe fed the 21 MB payload in one cfr_input_write() and
  * the FIRST image never landed. Suspect: the APC buffer's growth
  * (CFR_OSC_BUF_MAX 256 MB) is fine, but the payload is a single
- * APC string of ~28 MB base64 -> the parser's apc_buf doubles from
+ * APC string of ~28 MB base64 -> the parser's string buffer doubles from
  * 64 KB. That should work... unless the base64 decode of a 21 MB
  * string allocates a 16 MB "clean" copy and the raw buffer.
  *

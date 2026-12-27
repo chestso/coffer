@@ -362,9 +362,9 @@ static void osc_generic(CfrTerm *vt, int code, const uint8_t *body,
 {
     if (!vt->callbacks.osc)
         return;
-    /* The data is in osc_buf which is uint8_t[]; the callback signature
-     * uses const char* for convenience. NUL-termination is not guaranteed;
-     * len is authoritative. */
+    /* The data is in the parser's string buffer (uint8_t[]); the callback
+     * signature uses const char* for convenience. NUL-termination is not
+     * guaranteed; len is authoritative. */
     vt->callbacks.osc(code, (const char *)body, body_len, vt->callback_user);
 }
 

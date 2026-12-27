@@ -67,6 +67,160 @@ static void feed(CfrTerm *vt, const char *s)
     cfr_input_write(vt, (const uint8_t *)s, strlen(s));
 }
 
+/* Serialize the observable state a string test cares about: the title,
+ * emitted replies, bell count and the first rows of cells. */
+static void snap_str(char *out, size_t cap, size_t *off, const char *s)
+{
+    size_t n = strlen(s);
+    if (n + 1 > cap - *off)
+        n = cap - *off - 1;
+    memcpy(out + *off, s, n);
+    *off += n;
+    out[*off] = '\0';
+}
+
+static void snap_num(char *out, size_t cap, size_t *off, const char *fmt, int v)
+{
+    char tmp[32];
+    snprintf(tmp, sizeof(tmp), fmt, v);
+    snap_str(out, cap, off, tmp);
+}
+
+static void snapshot_term(CfrTerm *vt, char *out, size_t cap)
+{
+    size_t off = 0;
+    out[0] = '\0';
+    snap_str(out, cap, &off, "title=");
+    snap_str(out, cap, &off, g_title ? g_title : "(null)");
+    snap_str(out, cap, &off, "\nout=");
+    snap_str(out, cap, &off, g_output_buf);
+    snap_num(out, cap, &off, "\nbell=%d\n", g_bell_count);
+    for (int r = 0; r < 4; r++) {
+        for (int c = 0; c < 40; c++) {
+            const CfrCell *cell = cfr_get_cell(vt, r, c);
+            snap_num(out, cap, &off, "%x,", cell ? (int)cell->cp : 0);
+        }
+        snap_str(out, cap, &off, "\n");
+    }
+}
+
+/* Feed a sequence in one write or split in two at `split`, and snapshot the
+ * resulting terminal state. */
+static void run_split(const uint8_t *seq, size_t len, size_t split,
+                      char *out, size_t cap)
+{
+    CfrTerm *vt = make_term(4, 40);
+    g_title = NULL;
+    g_bell_count = 0;
+    g_output_len = 0;
+    g_output_buf[0] = '\0';
+    if (split > len)
+        split = len;
+    if (split > 0)
+        cfr_input_write(vt, seq, split);
+    if (split < len)
+        cfr_input_write(vt, seq + split, len - split);
+    snapshot_term(vt, out, cap);
+    cfr_free(vt);
+}
+
+/* A split at any byte boundary must decode to the same state as one write. */
+static void check_split_everywhere(const uint8_t *seq, size_t len,
+                                   char *unsplit_out, size_t cap)
+{
+    char split[8192];
+    run_split(seq, len, len, unsplit_out, cap);
+    for (size_t i = 1; i < len; i++) {
+        run_split(seq, len, i, split, sizeof(split));
+        if (strcmp(unsplit_out, split) != 0) {
+            fprintf(stderr, "split at %zu differs from unsplit:\n", i);
+            fprintf(stderr, "unsplit: %s\nsplit:   %s\n", unsplit_out, split);
+            ASSERT_STR_EQ(split, unsplit_out);
+        }
+    }
+}
+
+static void test_osc_title_split_every_position_bel(void)
+{
+    static const char seq[] =
+        "\x1b]0;hello \xc3\xbc\xe2\x80\x9c world\x07";
+    char unsplit[8192];
+    check_split_everywhere((const uint8_t *)seq, sizeof(seq) - 1,
+                           unsplit, sizeof(unsplit));
+    ASSERT_NOT_NULL(strstr(unsplit, "title=hello \xc3\xbc\xe2\x80\x9c world\n"));
+}
+
+static void test_osc_title_split_every_position_st(void)
+{
+    static const char seq[] = "\x1b]2;st-form\x1b\\";
+    char unsplit[8192];
+    check_split_everywhere((const uint8_t *)seq, sizeof(seq) - 1,
+                           unsplit, sizeof(unsplit));
+    ASSERT_NOT_NULL(strstr(unsplit, "title=st-form\n"));
+}
+
+static void test_osc_title_line_feed_inside(void)
+{
+    static const char seq[] =
+        "\x1b]2;abc\ndef\rghi \xe2\x80\x9c\x07";
+    char unsplit[8192];
+    check_split_everywhere((const uint8_t *)seq, sizeof(seq) - 1,
+                           unsplit, sizeof(unsplit));
+    ASSERT_NOT_NULL(strstr(unsplit, "title=abcdefghi \xe2\x80\x9c\n"));
+}
+
+static void test_apc_image_split_every_position_bel(void)
+{
+    static const char seq[] =
+        "\x1b_Ga=t,f=32,s=1,v=1,i=7;AAAA/w==\x07";
+    char unsplit[8192];
+    check_split_everywhere((const uint8_t *)seq, sizeof(seq) - 1,
+                           unsplit, sizeof(unsplit));
+    ASSERT_NOT_NULL(strstr(unsplit, "i=7;OK"));
+}
+
+static void test_apc_image_split_every_position_st(void)
+{
+    static const char seq[] =
+        "\x1b_Ga=t,f=32,s=1,v=1,i=7;AAAA/w==\x1b\\";
+    char unsplit[8192];
+    check_split_everywhere((const uint8_t *)seq, sizeof(seq) - 1,
+                           unsplit, sizeof(unsplit));
+    ASSERT_NOT_NULL(strstr(unsplit, "i=7;OK"));
+}
+
+static void test_apc_high_bytes_split_every_position(void)
+{
+    static const char seq[] =
+        "\x1b_Ga=q,x=\xc3\xbc\xe2\x80\x9c,i=7\x1b\\";
+    char unsplit[8192];
+    check_split_everywhere((const uint8_t *)seq, sizeof(seq) - 1,
+                           unsplit, sizeof(unsplit));
+    ASSERT_NOT_NULL(strstr(unsplit, "i=7;OK"));
+}
+
+static void test_apc_line_feed_inside(void)
+{
+    static const char seq[] = "\x1b_Ga=q,i=1\nZZ\x07";
+    char unsplit[8192];
+    check_split_everywhere((const uint8_t *)seq, sizeof(seq) - 1,
+                           unsplit, sizeof(unsplit));
+    /* The line feed aborts the APC string; the rest prints in GROUND. */
+    ASSERT_NOT_NULL(strstr(unsplit, "bell=1"));
+    ASSERT_NOT_NULL(strstr(unsplit, "5a,5a,"));
+}
+
+static void test_apc_after_osc_split_every_position(void)
+{
+    static const char seq[] =
+        "\x1b]2;hello\x07\x1b_Ga=t,f=32,s=1,v=1,i=7;AAAA/w==\x1b\\";
+    char unsplit[8192];
+    check_split_everywhere((const uint8_t *)seq, sizeof(seq) - 1,
+                           unsplit, sizeof(unsplit));
+    ASSERT_NOT_NULL(strstr(unsplit, "title=hello\n"));
+    ASSERT_NOT_NULL(strstr(unsplit, "i=7;OK"));
+}
+
 /* ------------------------------------------------------------------ */
 
 static void test_print_ascii(void)
@@ -2630,6 +2784,14 @@ int main(int argc, char *argv[])
     RUN_TEST(test_csi_erase_line);
     RUN_TEST(test_osc_title_bel);
     RUN_TEST(test_osc_title_st);
+    RUN_TEST(test_osc_title_split_every_position_bel);
+    RUN_TEST(test_osc_title_split_every_position_st);
+    RUN_TEST(test_osc_title_line_feed_inside);
+    RUN_TEST(test_apc_image_split_every_position_bel);
+    RUN_TEST(test_apc_image_split_every_position_st);
+    RUN_TEST(test_apc_high_bytes_split_every_position);
+    RUN_TEST(test_apc_line_feed_inside);
+    RUN_TEST(test_apc_after_osc_split_every_position);
     RUN_TEST(test_osc11_bg_query);
     RUN_TEST(test_osc10_fg_query);
     RUN_TEST(test_osc11_query_bel);

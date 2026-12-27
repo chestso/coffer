@@ -400,12 +400,12 @@ receives the JSON, the requested frame and the exact raster size.
 ### 3.2 Parser Integration
 
 The parser has a dedicated `CFR_STATE_APC_STRING` state. On `ESC _`, the parser
-enters this state and accumulates bytes into `apc_buf[]`. On ST (`ESC \`) or
-BEL, it dispatches:
+enters this state and accumulates bytes into its shared string buffer
+(`str_buf[]`). On ST (`ESC \`) or BEL, it dispatches:
 
 ```c
 case CFR_STATE_APC_STRING:
-    cfr_lottie_apc_dispatch(vt, p->apc_buf, p->apc_len);
+    cfr_lottie_apc_dispatch(vt, p->str_buf, p->str_len);
     break;
 ```
 

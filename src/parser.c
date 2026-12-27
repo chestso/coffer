@@ -459,31 +459,35 @@ static void collect_intermediate(CfrParser *p, uint8_t b)
     }
 }
 
-static void osc_start(CfrParser *p)
+static void str_start(CfrParser *p)
 {
-    p->osc_len = 0;
-    p->osc_truncated = false;
+    p->str_len = 0;
+    p->str_truncated = false;
 }
 
-static void osc_put(CfrParser *p, uint8_t b)
+static void str_append(CfrParser *p, const uint8_t *block, size_t n)
 {
-    if (p->osc_truncated)
+    if (p->str_truncated || n == 0)
         return;
-    if (p->osc_len >= p->osc_cap) {
-        uint32_t ncap = p->osc_cap ? p->osc_cap * 2u : CFR_OSC_BUF_INIT;
-        if (ncap > CFR_OSC_BUF_MAX) {
-            p->osc_truncated = true;
-            return;
-        }
-        uint8_t *nb = p->alloc.realloc(p->osc_buf, ncap, p->alloc.user);
-        if (!nb) {
-            p->osc_truncated = true;
-            return;
-        }
-        p->osc_buf = nb;
-        p->osc_cap = ncap;
+    if (n > CFR_OSC_BUF_MAX || p->str_len > CFR_OSC_BUF_MAX - (uint32_t)n) {
+        p->str_truncated = true;
+        return;
     }
-    p->osc_buf[p->osc_len++] = b;
+    uint32_t need = p->str_len + (uint32_t)n;
+    if (need > p->str_cap) {
+        uint32_t ncap = p->str_cap ? p->str_cap : CFR_OSC_BUF_INIT;
+        while (ncap < need)
+            ncap *= 2u;
+        uint8_t *nb = p->alloc.realloc(p->str_buf, ncap, p->alloc.user);
+        if (!nb) {
+            p->str_truncated = true;
+            return;
+        }
+        p->str_buf = nb;
+        p->str_cap = ncap;
+    }
+    memcpy(p->str_buf + p->str_len, block, n);
+    p->str_len = need;
 }
 
 /* ------------------------------------------------------------------ */
@@ -634,7 +638,7 @@ static void state_escape(CfrTerm *vt, uint8_t b)
         return; /* [ */
     case 0x5d:
         p->state = CFR_STATE_OSC_STRING;
-        osc_start(p);
+        str_start(p);
         return; /* ] */
     case 0x50:
         p->state = CFR_STATE_DCS_ENTRY;
@@ -646,8 +650,7 @@ static void state_escape(CfrTerm *vt, uint8_t b)
         return; /* X ^ */
     case 0x5f:
         p->state = CFR_STATE_APC_STRING;
-        p->apc_len = 0;
-        p->apc_truncated = false;
+        str_start(p);
         return; /* _ */
     default:
         cfr_esc_dispatch(vt, b);
@@ -880,8 +883,8 @@ static void state_osc_string(CfrTerm *vt, uint8_t b)
     /* BEL terminates per xterm extension. ST (ESC \ or 0x9C) handled
      * by anywhere_transition / state_escape. */
     if (b == 0x07) {
-        if (!p->osc_truncated)
-            cfr_osc_dispatch(vt, p->osc_buf, p->osc_len);
+        if (!p->str_truncated)
+            cfr_osc_dispatch(vt, p->str_buf, p->str_len);
         p->state = CFR_STATE_GROUND;
         return;
     }
@@ -892,7 +895,7 @@ static void state_osc_string(CfrTerm *vt, uint8_t b)
         p->state = CFR_STATE_GROUND;
         return;
     }
-    osc_put(p, b);
+    str_append(p, &b, 1);
 }
 
 static void state_sos_pm(CfrTerm *vt, uint8_t b)
@@ -902,35 +905,14 @@ static void state_sos_pm(CfrTerm *vt, uint8_t b)
     /* Swallow until terminated by ESC \ / 0x9C / 0x18 / 0x1A. */
 }
 
-static void apc_put(CfrParser *p, uint8_t b)
-{
-    if (p->apc_truncated)
-        return;
-    if (p->apc_len >= p->apc_cap) {
-        uint32_t ncap = p->apc_cap ? p->apc_cap * 2u : CFR_OSC_BUF_INIT;
-        if (ncap > CFR_OSC_BUF_MAX) {
-            p->apc_truncated = true;
-            return;
-        }
-        uint8_t *nb = p->alloc.realloc(p->apc_buf, ncap, p->alloc.user);
-        if (!nb) {
-            p->apc_truncated = true;
-            return;
-        }
-        p->apc_buf = nb;
-        p->apc_cap = ncap;
-    }
-    p->apc_buf[p->apc_len++] = b;
-}
-
 static void state_apc_string(CfrTerm *vt, uint8_t b)
 {
     CfrParser *p = &vt->parser;
     /* BEL terminates per xterm extension. ST (ESC \ or 0x9C) handled
      * by anywhere_transition / state_escape. */
     if (b == 0x07) {
-        if (!p->apc_truncated)
-            cfr_apc_dispatch(vt, p->apc_buf, p->apc_len);
+        if (!p->str_truncated)
+            cfr_apc_dispatch(vt, p->str_buf, p->str_len);
         p->state = CFR_STATE_GROUND;
         return;
     }
@@ -939,7 +921,7 @@ static void state_apc_string(CfrTerm *vt, uint8_t b)
         p->state = CFR_STATE_GROUND;
         return;
     }
-    apc_put(p, b);
+    str_append(p, &b, 1);
 }
 
 /* Special: ESCAPE state on 0x5C (\) terminates strings (ST). */
@@ -978,14 +960,29 @@ void cfr_parser_feed(CfrTerm *vt, const uint8_t *bytes, size_t len)
     for (size_t i = 0; i < len; ++i) {
         uint8_t b = bytes[i];
 
+        /* Long strings carry base64 and image payloads. Take every run of
+         * ordinary bytes (>= 0x20, so 0x80+ is content and not a C1
+         * terminator) in one append; control bytes stay with the per-byte
+         * state handlers below. */
+        if ((p->state == CFR_STATE_OSC_STRING ||
+             p->state == CFR_STATE_APC_STRING) &&
+            b >= 0x20) {
+            size_t run = 1;
+            while (i + run < len && bytes[i + run] >= 0x20)
+                run++;
+            str_append(p, bytes + i, run);
+            i += run - 1; /* the loop increment adds the last one */
+            continue;
+        }
+
         /* OSC accepts 8-bit bytes through ST/BEL termination, so the
          * anywhere check for ESC is the only one that should fire
          * inside an OSC string. */
         if (p->state == CFR_STATE_OSC_STRING) {
             if (b == 0x1b) {
                 /* ESC \ pending — finish OSC, then go to ESCAPE. */
-                if (!p->osc_truncated)
-                    cfr_osc_dispatch(vt, p->osc_buf, p->osc_len);
+                if (!p->str_truncated)
+                    cfr_osc_dispatch(vt, p->str_buf, p->str_len);
                 p->state = CFR_STATE_ESCAPE;
                 clear_seq(p);
                 p->utf8_state = UTF8_ACCEPT;
@@ -1006,8 +1003,8 @@ void cfr_parser_feed(CfrTerm *vt, const uint8_t *bytes, size_t len)
         if (p->state == CFR_STATE_APC_STRING) {
             if (b == 0x1b) {
                 /* ESC \ pending — finish APC, then go to ESCAPE. */
-                if (!p->apc_truncated)
-                    cfr_apc_dispatch(vt, p->apc_buf, p->apc_len);
+                if (!p->str_truncated)
+                    cfr_apc_dispatch(vt, p->str_buf, p->str_len);
                 p->state = CFR_STATE_ESCAPE;
                 clear_seq(p);
                 p->utf8_state = UTF8_ACCEPT;

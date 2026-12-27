@@ -156,8 +156,7 @@ void cfr_free(CfrTerm *vt)
     cfr_link_release(vt, vt->saved_cursor[0].link);
     cfr_link_release(vt, vt->saved_cursor[1].link);
     cfr_dealloc(vt, vt->title);
-    cfr_dealloc(vt, vt->parser.osc_buf);
-    cfr_dealloc(vt, vt->parser.apc_buf);
+    cfr_dealloc(vt, vt->parser.str_buf);
     cfr_selection_free(vt);
 
     /* Use saved allocator (vt->alloc.free) — vt itself is freed last. */
