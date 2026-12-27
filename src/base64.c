@@ -5,7 +5,7 @@
  * inline image (osc_1337.c) and Lottie (lottie.c) handlers. Whitespace
  * is stripped before decoding so payloads can be line-wrapped by the
  * client. cfr_buf_append backs the chunked-upload accumulators used by
- * the kitty and iTerm2 handlers.
+ * the iTerm2 and Lottie handlers.
  *
  * Everything goes through the terminal's allocator, so a custom
  * CfrAllocator sees the same traffic the rest of the engine does.

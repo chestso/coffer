@@ -255,18 +255,33 @@ typedef struct
 /* Image upload accumulators                                           */
 /* ------------------------------------------------------------------ */
 
+/* Streaming base64 decoder state (base64.c). Holds up to three characters
+ * that have not yet formed a four-character group, plus a sticky failure
+ * flag. Callers supply the output buffer and reserve at most
+ * cfr_base64_dec_bound() bytes for the input they are about to feed. */
+typedef struct
+{
+    uint8_t held[4];
+    uint8_t held_n;
+    bool failed;
+} CfrBase64Dec;
+
 /* Kitty graphics chunked-upload state (graphics.c). A chunked transfer
  * (m=1 … m=0) carries its control data on the FIRST chunk only, so the
  * accumulator stashes that chunk's key=value string and re-parses it
- * when the final chunk arrives. Lives in the terminal state: two
- * terminals in one process upload independently, and a half-finished
- * upload dies with its terminal. */
+ * when the final chunk arrives. The base64 payload is decoded as chunks
+ * arrive into a byte buffer that is reused across uploads; a failed
+ * upload is remembered until the final chunk reports it. Lives in the
+ * terminal state: two terminals in one process upload independently,
+ * and a half-finished upload dies with its terminal. */
 typedef struct
 {
-    char *b64; /* accumulated base64 payload */
+    CfrBase64Dec dec; /* streaming decoder: partial group + failure */
+    uint8_t *data;    /* decoded bytes for the upload in flight */
     size_t len;
     size_t cap;
     int active; /* a chunked upload is in flight */
+    int failed; /* decode/limit/allocation failure reported at finalize */
     char *ctrl; /* first chunk's control data, re-parsed at finalize */
     size_t ctrl_len;
     size_t ctrl_cap;
@@ -844,17 +859,6 @@ uint8_t *cfr_image_decode(const uint8_t *data, size_t len, int *w, int *h);
  * failure; sets *out_len. */
 uint8_t *cfr_zlib_decompress(CfrTerm *vt, const uint8_t *data, size_t len,
                              size_t *out_len);
-
-/* Streaming base64 decoder state (base64.c). Holds up to three characters
- * that have not yet formed a four-character group, plus a sticky failure
- * flag. Callers supply the output buffer and reserve at most
- * cfr_base64_dec_bound() bytes for the input they are about to feed. */
-typedef struct
-{
-    uint8_t held[4];
-    uint8_t held_n;
-    bool failed;
-} CfrBase64Dec;
 
 void cfr_base64_dec_init(CfrBase64Dec *st);
 /* Decode bytes from `in` into `out` and return the number written. Stops at

@@ -346,7 +346,7 @@ void cfr_reset(CfrTerm *vt)
 
     /* Half-finished chunked uploads (kitty, iTerm2) die with the
      * reset. */
-    cfr_dealloc(vt, vt->kchunk.b64);
+    cfr_dealloc(vt, vt->kchunk.data);
     cfr_dealloc(vt, vt->kchunk.ctrl);
     memset(&vt->kchunk, 0, sizeof(vt->kchunk));
     cfr_dealloc(vt, vt->iterm_mp.b64_buf);

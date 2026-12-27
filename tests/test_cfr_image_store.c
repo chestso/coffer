@@ -1060,6 +1060,37 @@ static void test_img_handle_is_stable(void)
     cfr_free(vt);
 }
 
+/* The live-memory total returns to zero once every image is gone,
+ * including after same-id replacements that grow and shrink. */
+static void test_img_live_bytes_returns_to_zero(void)
+{
+    CfrTerm *vt = make_term(24, 80);
+    CfrImgStore *st = cfr_img_store_new(vt);
+
+    uint8_t *a = make_rgba(3, 2, 1, 2, 3, 255);
+    uint8_t *b = make_rgba(60, 50, 4, 5, 6, 255);
+    uint8_t *c = make_rgba(1, 1, 7, 8, 9, 255);
+    int i1 = cfr_img_put_named(vt, st, 1, a, 3, 2, 0, IMG_SRC_KITTY);
+    int i2 = cfr_img_put_named(vt, st, 2, b, 60, 50, 0, IMG_SRC_KITTY);
+    ASSERT_TRUE(i1 >= 0);
+    ASSERT_TRUE(i2 >= 0);
+    ASSERT_TRUE(st->live_bytes > 0);
+
+    int i3 = cfr_img_put_named(vt, st, 1, c, 1, 1, 0, IMG_SRC_KITTY);
+    ASSERT_TRUE(i3 >= 0);
+    ASSERT_TRUE(st->live_bytes > 0);
+
+    cfr_img_clear_all(vt, st);
+    ASSERT_EQ(st->img_count, 0);
+    ASSERT_EQ(st->live_bytes, (size_t)0);
+
+    free(a);
+    free(b);
+    free(c);
+    cfr_img_store_free(vt, st);
+    cfr_free(vt);
+}
+
 /* --------------------------------------------------------------- */
 /* main                                                           */
 /* --------------------------------------------------------------- */
@@ -1101,6 +1132,7 @@ int main(int argc, char *argv[])
     RUN_TEST(test_img_placement_damages_rows);
     RUN_TEST(test_img_buffer_dims_are_the_buffers);
     RUN_TEST(test_img_handle_is_stable);
+    RUN_TEST(test_img_live_bytes_returns_to_zero);
 
     TEST_SUMMARY();
 }

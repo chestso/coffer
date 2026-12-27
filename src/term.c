@@ -147,7 +147,7 @@ void cfr_free(CfrTerm *vt)
 
     /* Half-finished chunked uploads (kitty, iTerm2) die with the
      * terminal. */
-    cfr_dealloc(vt, vt->kchunk.b64);
+    cfr_dealloc(vt, vt->kchunk.data);
     cfr_dealloc(vt, vt->kchunk.ctrl);
     cfr_dealloc(vt, vt->iterm_mp.b64_buf);
 

@@ -400,31 +400,24 @@ static void k_source_rect(const KittyParams *p, int img_w, int img_h,
 /* Action: transmit (a=t, a=T, a=f frame)                            */
 /* ------------------------------------------------------------------ */
 
-/* Decode a base64 payload to RGBA (f=32/24/100). Returns a freshly
+/* Convert decoded payload bytes to RGBA (f=32/24/100). Returns a freshly
  * allocated RGBA buffer (the caller's allocator) and sets *w and *h.
- * On failure returns NULL. If decompress is true, the base64-decoded
- * bytes are first inflated as a zlib stream (o=z). */
+ * On failure returns NULL. If decompress is true, the payload is first
+ * inflated as a zlib stream (o=z). The caller keeps ownership of
+ * `payload`. */
 static uint8_t *k_decode_rgba(CfrTerm *vt, const uint8_t *payload,
                               size_t payload_len, int format, int *w, int *h,
                               bool decompress)
 {
-    size_t raw_len = 0;
-    uint8_t *raw = cfr_base64_decode(vt, (const char *)payload, payload_len,
-                                     &raw_len);
-    if (!raw)
-        return NULL;
-
-    uint8_t *data = raw;
-    size_t data_len = raw_len;
+    uint8_t *inflated = NULL;
 
     if (decompress) {
         size_t out_len = 0;
-        uint8_t *inf = cfr_zlib_decompress(vt, raw, raw_len, &out_len);
-        cfr_dealloc(vt, raw);
-        if (!inf)
+        inflated = cfr_zlib_decompress(vt, payload, payload_len, &out_len);
+        if (!inflated)
             return NULL;
-        data = inf;
-        data_len = out_len;
+        payload = inflated;
+        payload_len = out_len;
     }
 
     uint8_t *rgba = NULL;
@@ -434,7 +427,7 @@ static uint8_t *k_decode_rgba(CfrTerm *vt, const uint8_t *payload,
         /* cfr_image_decode returns C-library memory (stb_image); move
          * it onto the terminal's allocator like the raw formats, so
          * the caller frees uniformly. */
-        uint8_t *dec = cfr_image_decode(data, data_len, &dw, &dh);
+        uint8_t *dec = cfr_image_decode(payload, payload_len, &dw, &dh);
         if (dec) {
             size_t need = (size_t)dw * (size_t)dh * 4u;
             rgba = cfr_alloc(vt, need);
@@ -446,30 +439,26 @@ static uint8_t *k_decode_rgba(CfrTerm *vt, const uint8_t *payload,
         }
     } else if (format == 32) {
         size_t need = (size_t)*w * (size_t)*h * 4;
-        if (data_len < need) {
-            cfr_dealloc(vt, data);
-            return NULL;
+        if (payload_len >= need) {
+            rgba = cfr_alloc(vt, need);
+            if (rgba && need > 0)
+                memcpy(rgba, payload, need);
         }
-        rgba = cfr_alloc(vt, need);
-        if (rgba)
-            memcpy(rgba, data, need);
     } else if (format == 24) {
         size_t need = (size_t)*w * (size_t)*h * 3;
-        if (data_len < need) {
-            cfr_dealloc(vt, data);
-            return NULL;
-        }
-        rgba = cfr_alloc(vt, (size_t)*w * (size_t)*h * 4);
-        if (rgba) {
-            for (int i = 0; i < *w * *h; i++) {
-                rgba[i * 4 + 0] = data[i * 3 + 0];
-                rgba[i * 4 + 1] = data[i * 3 + 1];
-                rgba[i * 4 + 2] = data[i * 3 + 2];
-                rgba[i * 4 + 3] = 255;
+        if (payload_len >= need) {
+            rgba = cfr_alloc(vt, (size_t)*w * (size_t)*h * 4);
+            if (rgba) {
+                for (int i = 0; i < *w * *h; i++) {
+                    rgba[i * 4 + 0] = payload[i * 3 + 0];
+                    rgba[i * 4 + 1] = payload[i * 3 + 1];
+                    rgba[i * 4 + 2] = payload[i * 3 + 2];
+                    rgba[i * 4 + 3] = 255;
+                }
             }
         }
     }
-    cfr_dealloc(vt, data);
+    cfr_dealloc(vt, inflated);
     return rgba;
 }
 
@@ -622,6 +611,104 @@ static bool k_needs_dimensions(const KittyParams *p)
     return p->format != 100;
 }
 
+/* Reset the upload state after a transfer finishes or is aborted. The
+ * decoded-byte buffer is kept for the next upload when it is small
+ * enough; a larger one is released. */
+static void k_upload_reset(CfrTerm *vt)
+{
+    CfrKChunk *ch = &vt->kchunk;
+    cfr_dealloc(vt, ch->ctrl);
+    ch->ctrl = NULL;
+    ch->ctrl_len = 0;
+    ch->ctrl_cap = 0;
+    if (ch->data && ch->cap > IMG_RETAIN_MAX) {
+        cfr_dealloc(vt, ch->data);
+        ch->data = NULL;
+        ch->cap = 0;
+    }
+    ch->len = 0;
+    ch->active = 0;
+    ch->failed = 0;
+    cfr_base64_dec_init(&ch->dec);
+}
+
+/* Start an upload: reset the decoder and reserve the stated image size
+ * when that is safe (raw RGBA, uncompressed, sane dimensions within the
+ * live budget). Other payloads grow the buffer as data arrives. */
+static void k_upload_start(CfrTerm *vt, const KittyParams *p)
+{
+    CfrKChunk *ch = &vt->kchunk;
+    ch->len = 0;
+    ch->failed = 0;
+    ch->active = 1;
+    cfr_base64_dec_init(&ch->dec);
+
+    bool compressed = p->has_compression && p->compression == 'z';
+    if (p->format != 32 || compressed ||
+        !p->has_width || !p->has_height ||
+        p->width < 1 || p->width > IMG_MAX_DIM ||
+        p->height < 1 || p->height > IMG_MAX_DIM)
+        return;
+    uint64_t expected = (uint64_t)p->width * (uint64_t)p->height * 4u;
+    if (expected == 0 || expected > IMG_LIVE_MAX)
+        return;
+    if (ch->cap >= (size_t)expected)
+        return;
+    uint8_t *nb = cfr_realloc(vt, ch->data, (size_t)expected);
+    if (!nb) {
+        ch->failed = 1;
+        return;
+    }
+    ch->data = nb;
+    ch->cap = (size_t)expected;
+}
+
+/* Grow the upload buffer (doubling, capped by CFR_OSC_BUF_MAX). */
+static void k_upload_grow(CfrTerm *vt, CfrKChunk *ch, size_t need)
+{
+    size_t ncap = ch->cap ? ch->cap : 256;
+    while (ncap < need) {
+        if (ncap > CFR_OSC_BUF_MAX / 2) {
+            ncap = need;
+            break;
+        }
+        ncap *= 2;
+    }
+    uint8_t *nb = cfr_realloc(vt, ch->data, ncap);
+    if (!nb) {
+        ch->failed = 1;
+        return;
+    }
+    ch->data = nb;
+    ch->cap = ncap;
+}
+
+/* Decode one chunk into the upload buffer. A decode failure or a
+ * payload past CFR_OSC_BUF_MAX marks the upload failed; later chunks
+ * are dropped and the final chunk reports the failure. */
+static void k_upload_feed(CfrTerm *vt, CfrKChunk *ch,
+                          const uint8_t *payload, size_t payload_len)
+{
+    if (ch->failed || ch->dec.failed || payload_len == 0)
+        return;
+    size_t bound = cfr_base64_dec_bound(&ch->dec, payload_len);
+    if (bound > CFR_OSC_BUF_MAX - ch->len) {
+        ch->failed = 1;
+        return;
+    }
+    size_t need = ch->len + bound;
+    if (need > ch->cap) {
+        k_upload_grow(vt, ch, need);
+        if (ch->failed)
+            return;
+    }
+    uint8_t *out = ch->data ? ch->data + ch->len : NULL;
+    size_t wrote = cfr_base64_dec_feed(&ch->dec, payload, payload_len, out);
+    ch->len += wrote;
+    if (ch->dec.failed)
+        ch->failed = 1;
+}
+
 static void k_handle_transmit(CfrTerm *vt, KittyParams *p,
                               const char *ctrl, size_t ctrl_len,
                               const uint8_t *payload, size_t payload_len,
@@ -629,10 +716,10 @@ static void k_handle_transmit(CfrTerm *vt, KittyParams *p,
 {
     CfrKChunk *ch = &vt->kchunk;
 
-    /* Chunked transfer: m=1 accumulates base64 into the terminal's
-     * accumulator; m=0 (or no m flag) finalizes and stores. Continuation
+    /* Chunked transfer: m=1 decodes this chunk into the terminal's
+     * upload buffer; m=0 (or no m flag) is the final chunk. Continuation
      * chunks carry no action/format/dimensions, so the first chunk's
-     * control data is stashed and re-parsed for the final decode. */
+     * control data is stashed and re-parsed for the final chunk. */
     if (p->has_more && p->more == 1) {
         if (!ch->active) {
             /* First chunk must carry the metadata for the decode. */
@@ -655,22 +742,14 @@ static void k_handle_transmit(CfrTerm *vt, KittyParams *p,
             memcpy(ch->ctrl, ctrl, ctrl_len);
             ch->ctrl[ctrl_len] = '\0';
             ch->ctrl_len = ctrl_len;
+            k_upload_start(vt, p);
         }
-        if (cfr_buf_append(vt, (uint8_t **)&ch->b64, &ch->len,
-                           &ch->cap, payload, payload_len) != 0)
-            return;
-        /* cfr_buf_append keeps the accumulator NUL-terminated; a first
-         * chunk carrying only control data (no ';' — chafa emits
-         * "ESC _ G a=T,...,m=1,q=2 ESC \") appends no bytes at all and
-         * leaves it unallocated. */
-        ch->active = 1;
+        k_upload_feed(vt, ch, payload, payload_len);
         return;
     }
 
-    /* Final chunk (m=0 or single-shot). */
-    const uint8_t *data = payload;
-    size_t data_len = payload_len;
-    char *tmp_b64 = NULL;
+    /* Final chunk (m=0 or single-shot). A one-piece image is an upload
+     * with one chunk: it uses the same state and path. */
 
     /* Continuation chunks carry no action/format/dimensions; recover
      * them by re-parsing the first chunk's control data, letting keys
@@ -707,39 +786,37 @@ static void k_handle_transmit(CfrTerm *vt, KittyParams *p,
         MERGE(rel_h, has_rel_h);
         MERGE(rel_v, has_rel_v);
 #undef MERGE
-
-        size_t need = ch->len + payload_len + 1;
-        tmp_b64 = cfr_alloc(vt, need);
-        if (!tmp_b64)
-            return;
-        if (ch->len > 0)
-            memcpy(tmp_b64, ch->b64, ch->len);
-        if (payload_len > 0)
-            memcpy(tmp_b64 + ch->len, payload, payload_len);
-        tmp_b64[ch->len + payload_len] = '\0';
-        data = (const uint8_t *)tmp_b64;
-        data_len = ch->len + payload_len;
-
-        cfr_dealloc(vt, ch->b64);
-        cfr_dealloc(vt, ch->ctrl);
-        memset(ch, 0, sizeof(*ch));
     }
 
-    /* Single-shot transmit must carry the metadata itself. The format
-     * defaults to RGBA when f= is omitted (kitty's rule); the s/v pair
-     * is required only for the raw formats (see k_needs_dimensions). */
+    /* Transmits must carry the metadata by the time they finalize. The
+     * format defaults to RGBA when f= is omitted (kitty's rule); the
+     * s/v pair is required only for the raw formats (see
+     * k_needs_dimensions). */
     k_default_format(p);
     if (k_needs_dimensions(p) && (!p->has_width || !p->has_height)) {
         if (!p->quiet)
             k_emit_error(vt, p->image_id, "EINVAL:missing format/dimensions");
+        if (ch->active)
+            k_upload_reset(vt);
+        return;
+    }
+
+    if (!ch->active)
+        k_upload_start(vt, p);
+    k_upload_feed(vt, ch, payload, payload_len);
+
+    if (ch->failed || ch->dec.failed) {
+        if (!p->quiet)
+            k_emit_error(vt, p->image_id, "EINVAL:decode failed");
+        k_upload_reset(vt);
         return;
     }
 
     int w = p->width, h = p->height;
     bool decompress = p->has_compression && p->compression == 'z';
-    uint8_t *rgba = k_decode_rgba(vt, data, data_len, p->format, &w, &h,
+    uint8_t *rgba = k_decode_rgba(vt, ch->data, ch->len, p->format, &w, &h,
                                   decompress);
-    cfr_dealloc(vt, tmp_b64);
+    k_upload_reset(vt);
 
     if (!rgba) {
         if (!p->quiet)
@@ -1204,9 +1281,7 @@ static void k_handle_delete(CfrTerm *vt, const KittyParams *p)
 {
     /* A delete aborts a chunked upload in flight: kitty mandates that
      * "the partial upload must be aborted". */
-    cfr_dealloc(vt, vt->kchunk.b64);
-    cfr_dealloc(vt, vt->kchunk.ctrl);
-    memset(&vt->kchunk, 0, sizeof(vt->kchunk));
+    k_upload_reset(vt);
 
     CfrImgStore *store = cfr_img_get_store(vt);
     if (!store) {

@@ -3049,6 +3049,422 @@ static void test_base64_decoder_null_output_holds_input(void)
     ASSERT_TRUE(st.failed);
 }
 
+/* The decoded image does not depend on where the base64 text is split
+ * across chunked messages: every two-way split position, and one
+ * character at a time, must produce the same pixels. */
+static void test_chunked_split_every_position(void)
+{
+    const int w = 3, h = 2;
+    uint8_t rgba[3 * 2 * 4];
+    for (int i = 0; i < w * h; i++) {
+        rgba[i * 4 + 0] = (uint8_t)(i * 10 + 1);
+        rgba[i * 4 + 1] = (uint8_t)(i * 20 + 2);
+        rgba[i * 4 + 2] = (uint8_t)(i * 30 + 3);
+        rgba[i * 4 + 3] = 255;
+    }
+    char b64[128];
+    b64_encode(rgba, sizeof(rgba), b64);
+    size_t b64_len = strlen(b64);
+
+    CfrTerm *vt = make_term(24, 80);
+    char seq[512];
+
+    for (size_t at = 0; at <= b64_len; at++) {
+        g_output_len = 0;
+        g_output[0] = '\0';
+        if (at > 0) {
+            snprintf(seq, sizeof(seq),
+                     "\x1b_Ga=t,f=32,s=%d,v=%d,i=11,m=1;%.*s\x1b\\",
+                     w, h, (int)at, b64);
+            feed(vt, seq);
+        } else {
+            snprintf(seq, sizeof(seq),
+                     "\x1b_Ga=t,f=32,s=%d,v=%d,i=11,m=1\x1b\\", w, h);
+            feed(vt, seq);
+        }
+        if (at < b64_len) {
+            snprintf(seq, sizeof(seq), "\x1b_Gm=0;%s\x1b\\", b64 + at);
+            feed(vt, seq);
+        } else {
+            feed(vt, "\x1b_Gm=0\x1b\\");
+        }
+
+        ASSERT_TRUE(strstr(g_output, "EINVAL") == NULL);
+        int count = 0;
+        const CfrImage *imgs = cfr_get_images(vt, &count);
+        ASSERT_NOT_NULL(imgs);
+        ASSERT_EQ(count, 1);
+        ASSERT_EQ(imgs[0].width_px, w);
+        ASSERT_EQ(imgs[0].height_px, h);
+        ASSERT_EQ(memcmp(imgs[0].rgba, rgba, sizeof(rgba)), 0);
+    }
+
+    /* One character per chunk. */
+    g_output_len = 0;
+    g_output[0] = '\0';
+    for (size_t i = 0; i < b64_len; i++) {
+        if (i == 0)
+            snprintf(seq, sizeof(seq),
+                     "\x1b_Ga=t,f=32,s=%d,v=%d,i=11,m=1;%c\x1b\\",
+                     w, h, b64[i]);
+        else if (i + 1 < b64_len)
+            snprintf(seq, sizeof(seq), "\x1b_Gm=1;%c\x1b\\", b64[i]);
+        else
+            snprintf(seq, sizeof(seq), "\x1b_Gm=0;%c\x1b\\", b64[i]);
+        feed(vt, seq);
+    }
+    ASSERT_TRUE(strstr(g_output, "EINVAL") == NULL);
+    int count = 0;
+    const CfrImage *imgs = cfr_get_images(vt, &count);
+    ASSERT_NOT_NULL(imgs);
+    ASSERT_EQ(count, 1);
+    ASSERT_EQ(memcmp(imgs[0].rgba, rgba, sizeof(rgba)), 0);
+    cfr_free(vt);
+}
+
+/* Whitespace inside the payload is skipped wherever it falls, including
+ * across chunk boundaries, and padding may appear in the middle of the
+ * stream: a padded group decodes, then decoding continues. */
+static void test_chunked_whitespace_and_mid_padding(void)
+{
+    const int w = 2, h = 2;
+    uint8_t rgba[16];
+    for (int i = 0; i < 16; i++)
+        rgba[i] = (uint8_t)(0x40 + i);
+    char b64[64];
+    b64_encode(rgba, sizeof(rgba), b64);
+    size_t b64_len = strlen(b64);
+
+    char spaced[160];
+    size_t si = 0;
+    for (size_t i = 0; i < b64_len; i++) {
+        spaced[si++] = b64[i];
+        if (i % 3 == 1)
+            spaced[si++] = ' ';
+    }
+    spaced[si] = '\0';
+    size_t spaced_len = si;
+
+    CfrTerm *vt = make_term(24, 80);
+    char seq[512];
+    size_t cut1 = spaced_len / 3;
+    size_t cut2 = (2 * spaced_len) / 3;
+    snprintf(seq, sizeof(seq),
+             "\x1b_Ga=t,f=32,s=%d,v=%d,i=12,m=1;%.*s\x1b\\",
+             w, h, (int)cut1, spaced);
+    feed(vt, seq);
+    snprintf(seq, sizeof(seq), "\x1b_Gm=1;%.*s\x1b\\",
+             (int)(cut2 - cut1), spaced + cut1);
+    feed(vt, seq);
+    snprintf(seq, sizeof(seq), "\x1b_Gm=0;%s\x1b\\", spaced + cut2);
+    feed(vt, seq);
+    int count = 0;
+    const CfrImage *imgs = cfr_get_images(vt, &count);
+    ASSERT_NOT_NULL(imgs);
+    ASSERT_EQ(count, 1);
+    ASSERT_EQ(memcmp(imgs[0].rgba, rgba, sizeof(rgba)), 0);
+    cfr_free(vt);
+
+    /* Padding in the middle: "QQ==" decodes 0x41, then the next group
+     * decodes the remaining seven bytes. */
+    uint8_t pixels[8] = { 0x41, 0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0x70 };
+    char tail[32];
+    b64_encode(pixels + 1, 7, tail);
+    char mid[64];
+    snprintf(mid, sizeof(mid), "QQ==%s", tail);
+    size_t mid_len = strlen(mid);
+
+    vt = make_term(24, 80);
+    size_t half = mid_len / 2;
+    snprintf(seq, sizeof(seq),
+             "\x1b_Ga=t,f=32,s=2,v=1,i=13,m=1;%.*s\x1b\\",
+             (int)half, mid);
+    feed(vt, seq);
+    snprintf(seq, sizeof(seq), "\x1b_Gm=0;%s\x1b\\", mid + half);
+    feed(vt, seq);
+    count = 0;
+    imgs = cfr_get_images(vt, &count);
+    ASSERT_NOT_NULL(imgs);
+    ASSERT_EQ(count, 1);
+    ASSERT_EQ(imgs[0].width_px, 2);
+    ASSERT_EQ(imgs[0].height_px, 1);
+    ASSERT_EQ(memcmp(imgs[0].rgba, pixels, sizeof(pixels)), 0);
+    cfr_free(vt);
+}
+
+/* An invalid character in the first, middle or last chunk fails the
+ * upload, but the decode-failed reply waits for the last chunk. */
+static void test_chunked_invalid_char_positions(void)
+{
+    const int w = 4, h = 4;
+    uint8_t rgba[64];
+    for (int i = 0; i < 64; i++)
+        rgba[i] = (uint8_t)i;
+    char b64[128];
+    b64_encode(rgba, sizeof(rgba), b64);
+    size_t len = strlen(b64);
+    size_t third = len / 3;
+    size_t starts[3] = { 0, third, 2 * third };
+    size_t ends[3] = { third, 2 * third, len };
+
+    for (int bad = 0; bad < 3; bad++) {
+        char parts[3][64];
+        for (int c = 0; c < 3; c++) {
+            size_t n = ends[c] - starts[c];
+            memcpy(parts[c], b64 + starts[c], n);
+            parts[c][n] = '\0';
+        }
+        parts[bad][0] = '!';
+
+        CfrTerm *vt = make_term(24, 80);
+        char seq[512];
+        g_output_len = 0;
+        g_output[0] = '\0';
+        snprintf(seq, sizeof(seq),
+                 "\x1b_Ga=t,f=32,s=%d,v=%d,i=14,m=1;%s\x1b\\", w, h, parts[0]);
+        feed(vt, seq);
+        ASSERT_TRUE(strstr(g_output, "EINVAL") == NULL);
+        snprintf(seq, sizeof(seq), "\x1b_Gm=1;%s\x1b\\", parts[1]);
+        feed(vt, seq);
+        ASSERT_TRUE(strstr(g_output, "EINVAL") == NULL);
+        snprintf(seq, sizeof(seq), "\x1b_Gm=0;%s\x1b\\", parts[2]);
+        feed(vt, seq);
+        ASSERT_TRUE(strstr(g_output, "decode failed") != NULL);
+        int count = 0;
+        cfr_get_images(vt, &count);
+        ASSERT_EQ(count, 0);
+        cfr_free(vt);
+    }
+}
+
+/* Payload length and stated dimensions that do not agree, or that are
+ * zero, negative or huge, fail cleanly or keep the existing clipping. */
+static void test_transmit_dimension_edges(void)
+{
+    uint8_t rgba[16];
+    for (int i = 0; i < 16; i++)
+        rgba[i] = (uint8_t)(i + 1);
+    char b64[64];
+    b64_encode(rgba, sizeof(rgba), b64);
+    char seq[512];
+
+    /* Too little data for the stated 2x2 image. */
+    CfrTerm *vt = make_term(24, 80);
+    uint8_t one[4] = { 9, 8, 7, 6 };
+    char one64[16];
+    b64_encode(one, sizeof(one), one64);
+    snprintf(seq, sizeof(seq),
+             "\x1b_Ga=t,f=32,s=2,v=2,i=1;%s\x1b\\", one64);
+    feed(vt, seq);
+    ASSERT_TRUE(strstr(g_output, "decode failed") != NULL);
+    int count = 0;
+    cfr_get_images(vt, &count);
+    ASSERT_EQ(count, 0);
+    cfr_free(vt);
+
+    /* Too much data: the first width*height*4 bytes are the image. */
+    vt = make_term(24, 80);
+    snprintf(seq, sizeof(seq),
+             "\x1b_Ga=t,f=32,s=1,v=1,i=1;%s\x1b\\", b64);
+    feed(vt, seq);
+    ASSERT_TRUE(strstr(g_output, "EINVAL") == NULL);
+    count = 0;
+    const CfrImage *imgs = cfr_get_images(vt, &count);
+    ASSERT_NOT_NULL(imgs);
+    ASSERT_EQ(count, 1);
+    ASSERT_EQ(imgs[0].width_px, 1);
+    ASSERT_EQ(imgs[0].height_px, 1);
+    ASSERT_EQ(memcmp(imgs[0].rgba, rgba, 4), 0);
+    cfr_free(vt);
+
+    /* Zero width or height stores nothing. */
+    static const char *const zero_dims[] = { "s=0,v=1", "s=1,v=0" };
+    for (size_t i = 0; i < 2; i++) {
+        vt = make_term(24, 80);
+        snprintf(seq, sizeof(seq),
+                 "\x1b_Ga=t,f=32,%s,i=1;%s\x1b\\", zero_dims[i], b64);
+        feed(vt, seq);
+        count = 0;
+        cfr_get_images(vt, &count);
+        ASSERT_EQ(count, 0);
+        cfr_free(vt);
+    }
+
+    /* Negative or huge dimensions fail the decode. */
+    static const char *const bad_dims[] = {
+        "s=-1,v=1", "s=1,v=-1", "s=100000000,v=1", "s=10000,v=10000"
+    };
+    for (size_t i = 0; i < sizeof(bad_dims) / sizeof(bad_dims[0]); i++) {
+        vt = make_term(24, 80);
+        snprintf(seq, sizeof(seq),
+                 "\x1b_Ga=t,f=32,%s,i=1;%s\x1b\\", bad_dims[i], b64);
+        feed(vt, seq);
+        ASSERT_TRUE(strstr(g_output, "decode failed") != NULL);
+        count = 0;
+        cfr_get_images(vt, &count);
+        ASSERT_EQ(count, 0);
+        cfr_free(vt);
+    }
+}
+
+/* Deleting an upload in flight, or a terminal reset mid-upload, leaves
+ * no state behind: the next upload completes on its own. */
+static void test_upload_reset_after_abort(void)
+{
+    uint8_t first[16], second[16];
+    for (int i = 0; i < 16; i++) {
+        first[i] = (uint8_t)(i + 1);
+        second[i] = (uint8_t)(200 - i);
+    }
+    char f64[64], s64[64], seq[512];
+    b64_encode(first, sizeof(first), f64);
+    b64_encode(second, sizeof(second), s64);
+    size_t len = strlen(f64);
+    size_t half = len / 2;
+
+    /* Delete mid-upload. */
+    CfrTerm *vt = make_term(24, 80);
+    snprintf(seq, sizeof(seq),
+             "\x1b_Ga=t,f=32,s=2,v=2,i=1,m=1;%.*s\x1b\\", (int)half, f64);
+    feed(vt, seq);
+    feed(vt, "\x1b_Ga=d,d=a\x1b\\");
+    snprintf(seq, sizeof(seq),
+             "\x1b_Ga=t,f=32,s=2,v=2,i=2,m=1;%.*s\x1b\\", (int)half, s64);
+    feed(vt, seq);
+    snprintf(seq, sizeof(seq), "\x1b_Gm=0;%s\x1b\\", s64 + half);
+    feed(vt, seq);
+    int count = 0;
+    const CfrImage *imgs = cfr_get_images(vt, &count);
+    ASSERT_NOT_NULL(imgs);
+    ASSERT_EQ(count, 1);
+    ASSERT_EQ((long long)imgs[0].id, 2);
+    ASSERT_EQ(memcmp(imgs[0].rgba, second, sizeof(second)), 0);
+    cfr_free(vt);
+
+    /* RIS mid-upload. */
+    vt = make_term(24, 80);
+    snprintf(seq, sizeof(seq),
+             "\x1b_Ga=t,f=32,s=2,v=2,i=1,m=1;%.*s\x1b\\", (int)half, f64);
+    feed(vt, seq);
+    feed(vt, "\033c");
+    snprintf(seq, sizeof(seq),
+             "\x1b_Ga=t,f=32,s=2,v=2,i=3;%s\x1b\\", s64);
+    feed(vt, seq);
+    count = 0;
+    imgs = cfr_get_images(vt, &count);
+    ASSERT_NOT_NULL(imgs);
+    ASSERT_EQ(count, 1);
+    ASSERT_EQ((long long)imgs[0].id, 3);
+    ASSERT_EQ(memcmp(imgs[0].rgba, second, sizeof(second)), 0);
+    cfr_free(vt);
+}
+
+/* A finished upload keeps a small decoded buffer for the next one;
+ * terminal reset frees it. */
+static void test_upload_buffer_retained_and_reset(void)
+{
+    CfrTerm *vt = make_term(24, 80);
+    uint8_t rgb[6] = { 1, 2, 3, 4, 5, 6 };
+    char b64[32];
+    b64_encode(rgb, sizeof(rgb), b64);
+    char seq[256];
+    snprintf(seq, sizeof(seq), "\x1b_Ga=t,f=24,s=2,v=1,i=1;%s\x1b\\", b64);
+    feed(vt, seq);
+
+    int count = 0;
+    const CfrImage *imgs = cfr_get_images(vt, &count);
+    ASSERT_NOT_NULL(imgs);
+    ASSERT_EQ(count, 1);
+    ASSERT_EQ(imgs[0].rgba[0], 1);
+    ASSERT_EQ(imgs[0].rgba[3], 255);
+    ASSERT_EQ(imgs[0].rgba[4], 4);
+    ASSERT_EQ(imgs[0].rgba[7], 255);
+
+    ASSERT_NOT_NULL(vt->kchunk.data);
+    ASSERT_TRUE(vt->kchunk.cap >= 6);
+    ASSERT_EQ(vt->kchunk.len, 0);
+    ASSERT_FALSE(vt->kchunk.active);
+    ASSERT_NULL(vt->kchunk.ctrl);
+
+    feed(vt, "\033c");
+    ASSERT_NULL(vt->kchunk.data);
+    ASSERT_EQ(vt->kchunk.cap, 0);
+    cfr_free(vt);
+}
+
+/* Several images in a row, smaller and larger, replacing the same id. */
+static void test_sequential_transmits_sizes_and_replace(void)
+{
+    CfrTerm *vt = make_term(24, 80);
+    char seq[1024];
+
+    uint8_t *red = make_rgba(2, 2, 255, 0, 0, 255);
+    char b64[1024];
+    b64_encode(red, 16, b64);
+    snprintf(seq, sizeof(seq),
+             "\x1b_Ga=t,f=32,s=2,v=2,i=5;%s\x1b\\", b64);
+    feed(vt, seq);
+
+    uint8_t *green = make_rgba(9, 7, 0, 255, 0, 255);
+    b64_encode(green, 9 * 7 * 4, b64);
+    snprintf(seq, sizeof(seq),
+             "\x1b_Ga=t,f=32,s=9,v=7,i=6;%s\x1b\\", b64);
+    feed(vt, seq);
+
+    int count = 0;
+    const CfrImage *imgs = cfr_get_images(vt, &count);
+    ASSERT_EQ(count, 2);
+
+    /* Same id, smaller. */
+    uint8_t *blue = make_rgba(1, 1, 0, 0, 255, 255);
+    b64_encode(blue, 4, b64);
+    snprintf(seq, sizeof(seq),
+             "\x1b_Ga=t,f=32,s=1,v=1,i=5;%s\x1b\\", b64);
+    feed(vt, seq);
+    count = 0;
+    imgs = cfr_get_images(vt, &count);
+    ASSERT_EQ(count, 2);
+    int found = 0;
+    for (int i = 0; i < count; i++) {
+        if (imgs[i].id == 5) {
+            ASSERT_EQ(imgs[i].width_px, 1);
+            ASSERT_EQ(imgs[i].rgba[2], 255);
+            found++;
+        } else if (imgs[i].id == 6) {
+            ASSERT_EQ(imgs[i].width_px, 9);
+            ASSERT_EQ(imgs[i].rgba[1], 255);
+            found++;
+        }
+    }
+    ASSERT_EQ(found, 2);
+
+    /* Same id again, larger. */
+    uint8_t *white = make_rgba(5, 4, 255, 255, 255, 255);
+    b64_encode(white, 5 * 4 * 4, b64);
+    snprintf(seq, sizeof(seq),
+             "\x1b_Ga=t,f=32,s=5,v=4,i=5;%s\x1b\\", b64);
+    feed(vt, seq);
+    count = 0;
+    imgs = cfr_get_images(vt, &count);
+    ASSERT_EQ(count, 2);
+    for (int i = 0; i < count; i++) {
+        if (imgs[i].id == 5) {
+            ASSERT_EQ(imgs[i].width_px, 5);
+            ASSERT_EQ(imgs[i].height_px, 4);
+            ASSERT_EQ(imgs[i].rgba[0], 255);
+            ASSERT_EQ(imgs[i].rgba[1], 255);
+            ASSERT_EQ(imgs[i].rgba[2], 255);
+        }
+    }
+    ASSERT_TRUE(strstr(g_output, "EINVAL") == NULL);
+
+    free(red);
+    free(green);
+    free(blue);
+    free(white);
+    cfr_free(vt);
+}
+
 /* --------------------------------------------------------------- */
 /* main                                                           */
 /* --------------------------------------------------------------- */
@@ -3098,6 +3514,13 @@ int main(int argc, char *argv[])
     RUN_TEST(test_chunked_transmit_no_action);
     RUN_TEST(test_chunked_transmit_control_only_first);
     RUN_TEST(test_chunked_transmit_capacity_boundary);
+    RUN_TEST(test_chunked_split_every_position);
+    RUN_TEST(test_chunked_whitespace_and_mid_padding);
+    RUN_TEST(test_chunked_invalid_char_positions);
+    RUN_TEST(test_upload_reset_after_abort);
+    RUN_TEST(test_upload_buffer_retained_and_reset);
+    RUN_TEST(test_sequential_transmits_sizes_and_replace);
+    RUN_TEST(test_transmit_dimension_edges);
     RUN_TEST(test_chunked_upload_is_per_terminal);
     RUN_TEST(test_animate_put_frame);
     RUN_TEST(test_zlib_transmit);
