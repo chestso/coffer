@@ -1060,6 +1060,59 @@ static void test_img_handle_is_stable(void)
     cfr_free(vt);
 }
 
+/* Taking ownership of a preallocated buffer: the store keeps the exact
+ * buffer, counts its full capacity, and the caller keeps it on failure. */
+static void test_img_put_named_take_owns_buffer(void)
+{
+    CfrTerm *vt = make_term(24, 80);
+    CfrImgStore *st = cfr_img_store_new(vt);
+
+    size_t cap = 0;
+    uint8_t *buf = img_buf_alloc(vt, st, 100, &cap);
+    ASSERT_NOT_NULL(buf);
+    ASSERT_TRUE(cap >= 100);
+    for (int i = 0; i < 64; i++)
+        buf[i] = (uint8_t)(i + 1);
+
+    /* 4x4 RGBA needs 64 bytes; the full 100-byte capacity is counted. */
+    int idx = cfr_img_put_named_take(vt, st, 7, buf, cap, 4, 4, 0,
+                                     IMG_SRC_KITTY);
+    ASSERT_TRUE(idx >= 0);
+    ASSERT_TRUE(st->imgs[idx].rgba == buf);
+    ASSERT_EQ(st->imgs[idx].cap, cap);
+    ASSERT_EQ(st->live_bytes, cap);
+    ASSERT_EQ(st->imgs[idx].rgba[0], 1);
+    ASSERT_EQ(st->imgs[idx].rgba[63], 64);
+
+    /* A too-small buffer is rejected and stays with the caller. */
+    size_t cap2 = 0;
+    uint8_t *small = img_buf_alloc(vt, st, 8, &cap2);
+    ASSERT_NOT_NULL(small);
+    ASSERT_EQ(cfr_img_put_named_take(vt, st, 8, small, 4, 2, 2, 0,
+                                     IMG_SRC_KITTY),
+              -1);
+    ASSERT_TRUE(st->imgs[idx].rgba == buf);
+    img_buf_release(vt, st, small, cap2);
+
+    /* Replacing the same id installs the new buffer and releases the old. */
+    size_t cap3 = 0;
+    uint8_t *buf2 = img_buf_alloc(vt, st, 16, &cap3);
+    ASSERT_NOT_NULL(buf2);
+    memset(buf2, 9, 16);
+    int idx2 = cfr_img_put_named_take(vt, st, 7, buf2, cap3, 2, 2, 0,
+                                      IMG_SRC_KITTY);
+    ASSERT_EQ(idx2, idx);
+    ASSERT_TRUE(st->imgs[idx2].rgba == buf2);
+    ASSERT_EQ(st->imgs[idx2].cap, cap3);
+    ASSERT_EQ(st->live_bytes, cap3);
+    ASSERT_EQ(st->imgs[idx2].rgba[0], 9);
+
+    cfr_img_clear_all(vt, st);
+    ASSERT_EQ(st->live_bytes, (size_t)0);
+    cfr_img_store_free(vt, st);
+    cfr_free(vt);
+}
+
 /* The live-memory total returns to zero once every image is gone,
  * including after same-id replacements that grow and shrink. */
 static void test_img_live_bytes_returns_to_zero(void)
@@ -1132,6 +1185,7 @@ int main(int argc, char *argv[])
     RUN_TEST(test_img_placement_damages_rows);
     RUN_TEST(test_img_buffer_dims_are_the_buffers);
     RUN_TEST(test_img_handle_is_stable);
+    RUN_TEST(test_img_put_named_take_owns_buffer);
     RUN_TEST(test_img_live_bytes_returns_to_zero);
 
     TEST_SUMMARY();

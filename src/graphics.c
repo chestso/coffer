@@ -506,8 +506,13 @@ static int k_resolve_image(CfrTerm *vt, CfrImgStore *store,
     return -1;
 }
 
-static uint64_t k_store_image(CfrTerm *vt, const KittyParams *p,
-                              uint8_t *rgba, int w, int h)
+/* Shared store path for a kitty image. When `take` is non-NULL the
+ * store takes ownership of that buffer (capacity take_cap) on success;
+ * otherwise the pixels are copied from `rgba`. On failure the caller
+ * still owns `take`. Returns the image handle or 0 on failure. */
+static uint64_t k_store_image_put(CfrTerm *vt, const KittyParams *p,
+                                  uint8_t *take, size_t take_cap,
+                                  const uint8_t *rgba, int w, int h)
 {
     CfrImgStore *store = cfr_img_get_store(vt);
     if (!store)
@@ -525,7 +530,10 @@ static uint64_t k_store_image(CfrTerm *vt, const KittyParams *p,
             /* Re-transmit: delete the image and all its placements. */
             cfr_img_remove(vt, store, idx);
         }
-        int ni = cfr_img_put_named(vt, store, id, rgba, w, h, 0, IMG_SRC_KITTY);
+        int ni = take ? cfr_img_put_named_take(vt, store, id, take, take_cap,
+                                               w, h, 0, IMG_SRC_KITTY)
+                      : cfr_img_put_named(vt, store, id, rgba, w, h, 0,
+                                          IMG_SRC_KITTY);
         if (ni < 0)
             return 0;
         store->imgs[ni].has_client_id = 1;
@@ -540,7 +548,10 @@ static uint64_t k_store_image(CfrTerm *vt, const KittyParams *p,
      * I= transmit is the same, and the reply carries the assigned id
      * alongside the number. */
     uint64_t id = store->next_id++;
-    int ni = cfr_img_put_named(vt, store, id, rgba, w, h, 0, IMG_SRC_KITTY);
+    int ni = take ? cfr_img_put_named_take(vt, store, id, take, take_cap,
+                                           w, h, 0, IMG_SRC_KITTY)
+                  : cfr_img_put_named(vt, store, id, rgba, w, h, 0,
+                                      IMG_SRC_KITTY);
     if (ni < 0)
         return 0;
     if (p->has_image_num) {
@@ -550,6 +561,18 @@ static uint64_t k_store_image(CfrTerm *vt, const KittyParams *p,
     if (!p->quiet)
         k_emit_image_ok(vt, &store->imgs[ni]);
     return store->imgs[ni].handle;
+}
+
+static uint64_t k_store_image(CfrTerm *vt, const KittyParams *p,
+                              uint8_t *rgba, int w, int h)
+{
+    return k_store_image_put(vt, p, NULL, 0, rgba, w, h);
+}
+
+static uint64_t k_store_image_take(CfrTerm *vt, const KittyParams *p,
+                                   uint8_t *buf, size_t cap, int w, int h)
+{
+    return k_store_image_put(vt, p, buf, cap, NULL, w, h);
 }
 
 /* a=f: frame data for an existing image. The rect is x=/y= + the
@@ -632,6 +655,37 @@ static void k_upload_reset(CfrTerm *vt)
     cfr_base64_dec_init(&ch->dec);
 }
 
+/* Replace the upload buffer with one of at least `need` bytes from the
+ * image store's buffer pool, keeping the bytes decoded so far. On
+ * failure the old buffer is kept and the upload is marked failed. */
+static void k_upload_buf_replace(CfrTerm *vt, CfrKChunk *ch, size_t need)
+{
+    CfrImgStore *store = cfr_img_get_store(vt);
+    uint8_t *nb = NULL;
+    size_t ncap = 0;
+    if (store) {
+        nb = img_buf_alloc(vt, store, need, &ncap);
+    } else {
+        nb = cfr_alloc(vt, need);
+        if (nb)
+            ncap = need;
+    }
+    if (!nb) {
+        ch->failed = 1;
+        return;
+    }
+    if (ch->data && ch->len > 0)
+        memcpy(nb, ch->data, ch->len);
+    if (ch->data) {
+        if (store)
+            img_buf_release(vt, store, ch->data, ch->cap);
+        else
+            cfr_dealloc(vt, ch->data);
+    }
+    ch->data = nb;
+    ch->cap = ncap;
+}
+
 /* Start an upload: reset the decoder and reserve the stated image size
  * when that is safe (raw RGBA, uncompressed, sane dimensions within the
  * live budget). Other payloads grow the buffer as data arrives. */
@@ -652,15 +706,12 @@ static void k_upload_start(CfrTerm *vt, const KittyParams *p)
     uint64_t expected = (uint64_t)p->width * (uint64_t)p->height * 4u;
     if (expected == 0 || expected > IMG_LIVE_MAX)
         return;
-    if (ch->cap >= (size_t)expected)
+    /* Round the reservation up to a whole base64 group: the decoder's
+     * bound counts a padded final group as three bytes. */
+    size_t reserve = (size_t)((expected + 2u) / 3u * 3u);
+    if (ch->cap >= reserve)
         return;
-    uint8_t *nb = cfr_realloc(vt, ch->data, (size_t)expected);
-    if (!nb) {
-        ch->failed = 1;
-        return;
-    }
-    ch->data = nb;
-    ch->cap = (size_t)expected;
+    k_upload_buf_replace(vt, ch, reserve);
 }
 
 /* Grow the upload buffer (doubling, capped by CFR_OSC_BUF_MAX). */
@@ -674,13 +725,7 @@ static void k_upload_grow(CfrTerm *vt, CfrKChunk *ch, size_t need)
         }
         ncap *= 2;
     }
-    uint8_t *nb = cfr_realloc(vt, ch->data, ncap);
-    if (!nb) {
-        ch->failed = 1;
-        return;
-    }
-    ch->data = nb;
-    ch->cap = ncap;
+    k_upload_buf_replace(vt, ch, ncap);
 }
 
 /* Decode one chunk into the upload buffer. A decode failure or a
@@ -814,18 +859,55 @@ static void k_handle_transmit(CfrTerm *vt, KittyParams *p,
 
     int w = p->width, h = p->height;
     bool decompress = p->has_compression && p->compression == 'z';
-    uint8_t *rgba = k_decode_rgba(vt, ch->data, ch->len, p->format, &w, &h,
-                                  decompress);
+
+    /* A raw RGBA upload that filled its buffer closely enough is handed
+     * to the image store without a copy. */
+    uint8_t *take_buf = NULL;
+    size_t take_cap = 0;
+    if (!is_frame && p->format == 32 && !decompress &&
+        w > 0 && h > 0 && w <= IMG_MAX_DIM && h <= IMG_MAX_DIM) {
+        uint64_t need64 = (uint64_t)w * (uint64_t)h * 4u;
+        if (need64 > 0 && need64 <= IMG_LIVE_MAX) {
+            size_t need = (size_t)need64;
+            if (ch->data && ch->len >= need && ch->cap <= need + need / 4u) {
+                take_buf = ch->data;
+                take_cap = ch->cap;
+                /* Detach: the store owns the buffer on success. */
+                ch->data = NULL;
+                ch->cap = 0;
+                ch->len = 0;
+            }
+        }
+    }
+
+    uint8_t *rgba = NULL;
+    if (!take_buf)
+        rgba = k_decode_rgba(vt, ch->data, ch->len, p->format, &w, &h,
+                             decompress);
     k_upload_reset(vt);
 
-    if (!rgba) {
+    if (!rgba && !take_buf) {
         if (!p->quiet)
             k_emit_error(vt, p->image_id, "EINVAL:decode failed");
         return;
     }
 
-    uint64_t stored_handle = is_frame ? k_store_frame(vt, p, rgba, w, h)
-                                      : k_store_image(vt, p, rgba, w, h);
+    uint64_t stored_handle;
+    if (is_frame)
+        stored_handle = k_store_frame(vt, p, rgba, w, h);
+    else if (take_buf)
+        stored_handle = k_store_image_take(vt, p, take_buf, take_cap, w, h);
+    else
+        stored_handle = k_store_image(vt, p, rgba, w, h);
+
+    if (take_buf && !stored_handle) {
+        /* The store rejected the buffer; it is still ours to release. */
+        CfrImgStore *store = vt->images;
+        if (store)
+            img_buf_release(vt, store, take_buf, take_cap);
+        else
+            cfr_dealloc(vt, take_buf);
+    }
 
     /* a=T also places at the cursor. */
     if (place_at_cursor && stored_handle) {

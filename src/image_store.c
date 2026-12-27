@@ -734,9 +734,14 @@ int cfr_img_add_object(void *vt, CfrImgStore *st, uint64_t id,
     return st->img_count - 1;
 }
 
-int cfr_img_put_named(void *vt, CfrImgStore *st,
-                      uint64_t id, const uint8_t *rgba, int w, int h,
-                      uint8_t layer, uint8_t source)
+/* Shared record-keeping for cfr_img_put_named and cfr_img_put_named_take.
+ * `take` non-NULL means the store takes ownership of that buffer
+ * (capacity take_cap) on success; otherwise the pixels are copied from
+ * `rgba`, or zeroed when rgba is NULL. */
+static int img_put_named(void *vt, CfrImgStore *st,
+                         uint64_t id, const uint8_t *rgba, int w, int h,
+                         uint8_t layer, uint8_t source,
+                         uint8_t *take, size_t take_cap)
 {
     if (w <= 0 || h <= 0 || w > IMG_MAX_DIM || h > IMG_MAX_DIM)
         return -1;
@@ -744,31 +749,42 @@ int cfr_img_put_named(void *vt, CfrImgStore *st,
     size_t need = (size_t)w * (size_t)h * 4u;
     if (need == 0 || need > IMG_LIVE_MAX)
         return -1;
+    if (take && take_cap < need)
+        return -1;
 
     uint8_t screen = (uint8_t)((CfrTerm *)vt)->in_altscreen;
     int existing = cfr_img_find_by_source_id(st, source, id, screen);
     if (existing >= 0) {
         CfrImg *r = &st->imgs[existing];
-        if (r->cap < need) {
+        if (take) {
             st->live_bytes -= r->cap;
             img_buf_release(vt, st, r->rgba, r->cap);
-            size_t cap = 0;
-            uint8_t *buf = img_buf_alloc(vt, st, need, &cap);
-            if (!buf) {
-                st->imgs[existing] = st->imgs[--st->img_count];
-                return -1;
-            }
-            r->rgba = buf;
-            r->cap = cap;
-            st->live_bytes += cap;
-        }
-        if (rgba) {
-            memcpy(r->rgba, rgba, need);
+            r->rgba = take;
+            r->cap = take_cap;
+            st->live_bytes += take_cap;
             r->version = ++st->version_seq;
         } else {
-            /* A caller-owned raster target: zeroed, not versioned — the
-             * caller reports the pixel change when it is done. */
-            memset(r->rgba, 0, need);
+            if (r->cap < need) {
+                st->live_bytes -= r->cap;
+                img_buf_release(vt, st, r->rgba, r->cap);
+                size_t cap = 0;
+                uint8_t *buf = img_buf_alloc(vt, st, need, &cap);
+                if (!buf) {
+                    st->imgs[existing] = st->imgs[--st->img_count];
+                    return -1;
+                }
+                r->rgba = buf;
+                r->cap = cap;
+                st->live_bytes += cap;
+            }
+            if (rgba) {
+                memcpy(r->rgba, rgba, need);
+                r->version = ++st->version_seq;
+            } else {
+                /* A caller-owned raster target: zeroed, not versioned —
+                 * the caller reports the pixel change when it is done. */
+                memset(r->rgba, 0, need);
+            }
         }
         r->w = w;
         r->h = h;
@@ -787,7 +803,7 @@ int cfr_img_put_named(void *vt, CfrImgStore *st,
     }
 
     img_evict_for_cap(vt, st);
-    img_evict_to_budget(vt, st, need);
+    img_evict_to_budget(vt, st, take ? take_cap : need);
 
     if (st->img_count >= st->img_cap) {
         int ncap = st->img_cap ? st->img_cap * 2 : 8;
@@ -800,10 +816,14 @@ int cfr_img_put_named(void *vt, CfrImgStore *st,
         st->img_cap = ncap;
     }
 
-    size_t cap = 0;
-    uint8_t *buf = img_buf_alloc(vt, st, need, &cap);
-    if (!buf)
-        return -1;
+    uint8_t *buf = take;
+    size_t cap = take_cap;
+    if (!take) {
+        cap = 0;
+        buf = img_buf_alloc(vt, st, need, &cap);
+        if (!buf)
+            return -1;
+    }
 
     CfrImg *r = &st->imgs[st->img_count++];
     r->id = id;
@@ -842,11 +862,29 @@ int cfr_img_put_named(void *vt, CfrImgStore *st,
     r->root_has_gap = false;
     r->root_rgba = NULL;
     r->root_cap = 0;
-    if (rgba)
-        memcpy(buf, rgba, need);
-    else
-        memset(buf, 0, need);
+    if (!take) {
+        if (rgba)
+            memcpy(buf, rgba, need);
+        else
+            memset(buf, 0, need);
+    }
     return st->img_count - 1;
+}
+
+int cfr_img_put_named(void *vt, CfrImgStore *st,
+                      uint64_t id, const uint8_t *rgba, int w, int h,
+                      uint8_t layer, uint8_t source)
+{
+    return img_put_named(vt, st, id, rgba, w, h, layer, source, NULL, 0);
+}
+
+int cfr_img_put_named_take(void *vt, CfrImgStore *st,
+                           uint64_t id, uint8_t *rgba, size_t cap,
+                           int w, int h, uint8_t layer, uint8_t source)
+{
+    if (!rgba)
+        return -1;
+    return img_put_named(vt, st, id, NULL, w, h, layer, source, rgba, cap);
 }
 
 void cfr_img_replace(void *vt, CfrImgStore *st, int idx,

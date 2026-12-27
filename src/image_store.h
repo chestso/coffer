@@ -276,6 +276,14 @@ int cfr_img_put_named(void *vt, CfrImgStore *st,
                       uint64_t id, const uint8_t *rgba, int w, int h,
                       uint8_t layer, uint8_t source);
 
+/* Store RGBA data keyed by an explicit id, taking ownership of `rgba`
+ * (capacity `cap` bytes) on success. `cap` must be at least w*h*4; the
+ * full capacity is counted in the memory budget. On failure returns -1
+ * and the caller still owns `rgba`. */
+int cfr_img_put_named_take(void *vt, CfrImgStore *st,
+                           uint64_t id, uint8_t *rgba, size_t cap,
+                           int w, int h, uint8_t layer, uint8_t source);
+
 /* Replace image pixel data (animation / frame update). Bumps version. */
 void cfr_img_replace(void *vt, CfrImgStore *st, int idx,
                      const uint8_t *rgba, int w, int h);

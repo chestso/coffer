@@ -3392,6 +3392,87 @@ static void test_upload_buffer_retained_and_reset(void)
     cfr_free(vt);
 }
 
+/* A raw RGBA upload hands its decoded buffer to the store without a
+ * copy; the upload state forgets it and the store accounts for its full
+ * capacity until the image is deleted. */
+static void test_upload_hands_over_buffer(void)
+{
+    CfrTerm *vt = make_term(24, 80);
+    uint8_t rgba[16];
+    for (int i = 0; i < 16; i++)
+        rgba[i] = (uint8_t)(i + 1);
+    char b64[64];
+    b64_encode(rgba, sizeof(rgba), b64);
+    size_t half = strlen(b64) / 2;
+
+    char seq[512];
+    snprintf(seq, sizeof(seq),
+             "\x1b_Ga=t,f=32,s=2,v=2,i=1,m=1;%.*s\x1b\\", (int)half, b64);
+    feed(vt, seq);
+    snprintf(seq, sizeof(seq), "\x1b_Gm=0;%s\x1b\\", b64 + half);
+    feed(vt, seq);
+
+    int count = 0;
+    const CfrImage *imgs = cfr_get_images(vt, &count);
+    ASSERT_NOT_NULL(imgs);
+    ASSERT_EQ(count, 1);
+    ASSERT_EQ(memcmp(imgs[0].rgba, rgba, sizeof(rgba)), 0);
+
+    /* The upload state handed the buffer over and forgot it. */
+    ASSERT_NULL(vt->kchunk.data);
+    ASSERT_EQ(vt->kchunk.cap, (size_t)0);
+    ASSERT_NOT_NULL(vt->images);
+    ASSERT_EQ(vt->images->live_bytes, vt->images->imgs[0].cap);
+    ASSERT_TRUE(vt->images->live_bytes >= 16);
+
+    cfr_img_clear_all(vt, vt->images);
+    ASSERT_EQ(vt->images->live_bytes, (size_t)0);
+    cfr_free(vt);
+}
+
+/* A buffer more than a quarter larger than the image is not handed
+ * over: the image gets its own copy and the upload keeps the buffer. */
+static void test_upload_large_buffer_copies(void)
+{
+    CfrTerm *vt = make_term(24, 80);
+
+    /* Prime the upload state with a 256-byte retained buffer through a
+     * format-24 upload (its buffer grows from 256). */
+    uint8_t rgb[6] = { 1, 2, 3, 4, 5, 6 };
+    char b64[64], seq[512];
+    b64_encode(rgb, sizeof(rgb), b64);
+    snprintf(seq, sizeof(seq), "\x1b_Ga=t,f=24,s=2,v=1,i=1;%s\x1b\\", b64);
+    feed(vt, seq);
+    ASSERT_NOT_NULL(vt->kchunk.data);
+    size_t big_cap = vt->kchunk.cap;
+    ASSERT_TRUE(big_cap > 16 + 16 / 4);
+
+    uint8_t rgba[16];
+    for (int i = 0; i < 16; i++)
+        rgba[i] = (uint8_t)(0x80 + i);
+    b64_encode(rgba, sizeof(rgba), b64);
+    snprintf(seq, sizeof(seq),
+             "\x1b_Ga=t,f=32,s=2,v=2,i=2;%s\x1b\\", b64);
+    feed(vt, seq);
+
+    int count = 0;
+    const CfrImage *imgs = cfr_get_images(vt, &count);
+    ASSERT_EQ(count, 2);
+    /* The upload state still holds its oversized buffer; the image got
+     * its own copy. */
+    ASSERT_NOT_NULL(vt->kchunk.data);
+    ASSERT_EQ(vt->kchunk.cap, big_cap);
+    int found = 0;
+    for (int i = 0; i < count; i++) {
+        if (imgs[i].id == 2) {
+            ASSERT_EQ(memcmp(imgs[i].rgba, rgba, sizeof(rgba)), 0);
+            found++;
+        }
+    }
+    ASSERT_EQ(found, 1);
+    cfr_free(vt);
+}
+
 /* Several images in a row, smaller and larger, replacing the same id. */
 static void test_sequential_transmits_sizes_and_replace(void)
 {
@@ -3519,6 +3600,8 @@ int main(int argc, char *argv[])
     RUN_TEST(test_chunked_invalid_char_positions);
     RUN_TEST(test_upload_reset_after_abort);
     RUN_TEST(test_upload_buffer_retained_and_reset);
+    RUN_TEST(test_upload_hands_over_buffer);
+    RUN_TEST(test_upload_large_buffer_copies);
     RUN_TEST(test_sequential_transmits_sizes_and_replace);
     RUN_TEST(test_transmit_dimension_edges);
     RUN_TEST(test_chunked_upload_is_per_terminal);
