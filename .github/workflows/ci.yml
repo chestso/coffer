@@ -38,7 +38,7 @@ jobs:
 
       - name: Run tests
         run: |
-          export TERMINFO_DIRS="${PWD}/terminfo"
+          export TERMINFO_DIRS="${PWD}/build/terminfo"
           make -C build check
 
       - name: Upload test logs on failure
@@ -73,7 +73,7 @@ jobs:
 
       - name: Run tests
         run: |
-          export TERMINFO_DIRS="${PWD}/terminfo"
+          export TERMINFO_DIRS="${PWD}/build/terminfo"
           make -C build check
 
       - name: Upload test logs on failure
